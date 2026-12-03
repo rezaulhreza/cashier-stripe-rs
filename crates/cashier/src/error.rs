@@ -47,6 +47,11 @@ pub enum Error {
     #[error("invalid options: {0}")]
     InvalidOptions(String),
 
+    /// A tax ID from the caller is blank, `.` or `..`, so it cannot name one
+    /// tax ID in a request path. The payload is the rejected ID.
+    #[error("tax ID must not be blank, \".\" or \"..\", got {0:?}")]
+    InvalidTaxId(String),
+
     /// The store failed. The payload says why.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),

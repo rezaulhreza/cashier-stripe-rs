@@ -5,9 +5,11 @@ use std::future::Future;
 
 use serde_json::Value;
 use stripe_client_core::StripeMethod;
-use stripe_shared::Customer;
+use stripe_shared::{Customer, CustomerTaxExempt, DeletedTaxId, TaxId};
+use stripe_types::List;
 
 use super::Billable;
+use super::tax_ids::{is_not_found, tax_id_path};
 use crate::cashier::{Cashier, RequestOptions};
 use crate::error::{Error, Result};
 use crate::options::Options;
@@ -238,6 +240,113 @@ pub trait ManagesCustomer: Billable {
         return_url: Option<&str>,
         options: Options,
     ) -> impl Future<Output = Result<String>> + Send;
+
+    /// Lists the tax IDs of the Stripe customer.
+    ///
+    /// Sends `GET /customers/{id}/tax_ids`. `options` are sent as query
+    /// parameters, for example `limit`. The result is one page of the list.
+    /// Stripe's default page size applies, and the result does not say whether
+    /// more pages exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the billable has no Stripe
+    /// customer ID, or the ID is blank, `.` or `..`, and [`Error::Stripe`] when
+    /// Stripe fails. Also returns the errors shared by all methods, described on
+    /// [`ManagesCustomer`].
+    fn tax_ids(&self, options: Options) -> impl Future<Output = Result<Vec<TaxId>>> + Send;
+
+    /// Fetches one tax ID of the Stripe customer.
+    ///
+    /// Sends `GET /customers/{id}/tax_ids/{tax_id}`. Returns `None` when
+    /// Stripe answers that the tax ID does not exist: status 404 with an
+    /// `invalid_request_error`. Stripe gives the same answer when the Stripe
+    /// customer is deleted or unknown, so that case also returns `None`. Any
+    /// other Stripe error, including rate limits and key or permission
+    /// failures, is returned as [`Error::Stripe`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the billable has no Stripe
+    /// customer ID, or the ID is blank, `.` or `..`. Returns
+    /// [`Error::InvalidTaxId`] when `id` is blank, `.` or `..`, before
+    /// anything is sent. Returns [`Error::Stripe`] when Stripe fails and the
+    /// tax ID is not reported as missing. Also returns
+    /// the errors shared by all methods, described on [`ManagesCustomer`].
+    fn find_tax_id(&self, id: &str) -> impl Future<Output = Result<Option<TaxId>>> + Send;
+
+    /// Adds a tax ID to the Stripe customer.
+    ///
+    /// Sends `POST /customers/{id}/tax_ids`. `type_` is the Stripe tax ID type,
+    /// for example `"eu_vat"`, and `value` is the number, for example
+    /// `"BE0123456789"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the billable has no Stripe
+    /// customer ID, or the ID is blank, `.` or `..`, and [`Error::Stripe`] when
+    /// Stripe fails, for example when it rejects the type or the value. Also returns
+    /// the errors shared by all methods, described on [`ManagesCustomer`].
+    fn create_tax_id(&self, type_: &str, value: &str)
+    -> impl Future<Output = Result<TaxId>> + Send;
+
+    /// Deletes one tax ID of the Stripe customer.
+    ///
+    /// Sends `DELETE /customers/{id}/tax_ids/{tax_id}`. Returns `Ok` when
+    /// Stripe answers that the tax ID does not exist: status 404 with an
+    /// `invalid_request_error`. Stripe gives the same answer when the Stripe
+    /// customer is deleted or unknown, so that case also returns `Ok`. Any
+    /// other Stripe error, including rate limits and key or permission
+    /// failures, is returned as [`Error::Stripe`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the billable has no Stripe
+    /// customer ID, or the ID is blank, `.` or `..`. Returns
+    /// [`Error::InvalidTaxId`] when `id` is blank, `.` or `..`, before
+    /// anything is sent. Returns [`Error::Stripe`] when Stripe fails and the
+    /// tax ID is not reported as missing. Also returns
+    /// the errors shared by all methods, described on [`ManagesCustomer`].
+    fn delete_tax_id(&self, id: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Whether the Stripe customer is not exempt from tax.
+    ///
+    /// This is `true` when the `tax_exempt` field of the Stripe customer is
+    /// `none`. It is `false` for `exempt`, for `reverse`, and when the field is
+    /// not set. Fetches the Stripe customer with
+    /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
+    fn is_not_tax_exempt(&self) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Whether the Stripe customer is exempt from tax.
+    ///
+    /// This is `true` when the `tax_exempt` field of the Stripe customer is
+    /// `exempt`. It is `false` for `none`, for `reverse`, and when the field is
+    /// not set. Fetches the Stripe customer with
+    /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
+    fn is_tax_exempt(&self) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Whether the reverse charge applies to the Stripe customer.
+    ///
+    /// This is `true` when the `tax_exempt` field of the Stripe customer is
+    /// `reverse`. It is `false` for `none`, for `exempt`, and when the field is
+    /// not set. Fetches the Stripe customer with
+    /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
+    fn reverse_charge_applies(&self) -> impl Future<Output = Result<bool>> + Send;
 }
 
 impl<T: Billable> ManagesCustomer for T {
@@ -351,6 +460,69 @@ impl<T: Billable> ManagesCustomer for T {
             )
             .await?;
         Ok(session.url)
+    }
+
+    async fn tax_ids(&self, options: Options) -> Result<Vec<TaxId>> {
+        let path = format!("{}/tax_ids", customer_path(self)?);
+        let list: List<TaxId> = Cashier::current()?
+            .request(StripeMethod::Get, &path, &options)
+            .await?;
+        Ok(list.data)
+    }
+
+    async fn find_tax_id(&self, id: &str) -> Result<Option<TaxId>> {
+        let path = tax_id_path(&customer_path(self)?, id)?;
+        match Cashier::current()?
+            .request(StripeMethod::Get, &path, &Options::new())
+            .await
+        {
+            Ok(tax_id) => Ok(Some(tax_id)),
+            Err(error) if is_not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn create_tax_id(&self, type_: &str, value: &str) -> Result<TaxId> {
+        let path = format!("{}/tax_ids", customer_path(self)?);
+        let mut options = Options::new();
+        options.insert("type", type_);
+        options.insert("value", value);
+        Cashier::current()?
+            .request(StripeMethod::Post, &path, &options)
+            .await
+    }
+
+    async fn delete_tax_id(&self, id: &str) -> Result<()> {
+        let path = tax_id_path(&customer_path(self)?, id)?;
+        match Cashier::current()?
+            .request::<DeletedTaxId>(StripeMethod::Delete, &path, &Options::new())
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if is_not_found(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn is_not_tax_exempt(&self) -> Result<bool> {
+        let customer = self.as_stripe_customer(&[]).await?;
+        Ok(matches!(customer.tax_exempt, Some(CustomerTaxExempt::None)))
+    }
+
+    async fn is_tax_exempt(&self) -> Result<bool> {
+        let customer = self.as_stripe_customer(&[]).await?;
+        Ok(matches!(
+            customer.tax_exempt,
+            Some(CustomerTaxExempt::Exempt)
+        ))
+    }
+
+    async fn reverse_charge_applies(&self) -> Result<bool> {
+        let customer = self.as_stripe_customer(&[]).await?;
+        Ok(matches!(
+            customer.tax_exempt,
+            Some(CustomerTaxExempt::Reverse)
+        ))
     }
 }
 

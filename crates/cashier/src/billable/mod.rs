@@ -1,6 +1,7 @@
 //! The billable: the model in your application that pays through Stripe.
 
 mod customer;
+mod tax_ids;
 
 use std::collections::BTreeMap;
 

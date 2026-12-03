@@ -8,4 +8,4 @@ pub use crate::store::BillableId;
 pub use crate::{
     Address, Billable, Cashier, CashierConfig, ManagesCustomer, Options, Result, opts,
 };
-pub use stripe_shared::Customer;
+pub use stripe_shared::{Customer, TaxId};
