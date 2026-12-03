@@ -1462,3 +1462,35 @@ async fn only_a_missing_object_is_reported_as_not_found() {
         "{result:?}"
     );
 }
+
+#[tokio::test]
+async fn pending_update_that_deletes_an_item_decodes() {
+    let s = setup().await;
+    current_items(&s.server, &one(1));
+    let mut body = support::subscription_value("sub_1", "active", &one(1));
+    body["pending_update"] = serde_json::json!({
+        "expires_at": 1_800_000_000,
+        "subscription_items": [
+            StripeItem::new("si_2", "price_2", Some(1)).json("sub_1"),
+            { "object": "subscription_item", "id": "si_1", "deleted": true },
+        ],
+    });
+    s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("payment_behavior", "pending_if_incomplete");
+        then.status(200).body(body.to_string());
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, async {
+        subscription
+            .pending_if_payment_fails()
+            .swap("price_2")
+            .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(subscription.stripe_price.as_deref(), Some("price_1"));
+}

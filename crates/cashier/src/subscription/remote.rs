@@ -1,5 +1,6 @@
 //! Requests and conversions that the subscription code shares.
 
+use miniserde::json::Value as JsonValue;
 use stripe::StripeError;
 use stripe_client_core::StripeMethod;
 use stripe_shared::{
@@ -47,9 +48,9 @@ pub(crate) async fn retrieve(
     expand_entries: &[&str],
 ) -> Result<Box<stripe_shared::Subscription>> {
     let path = subscription_path(stripe_id)?;
-    Ok(Box::new(
+    subscription_from(
         Box::pin(cashier.request(StripeMethod::Get, &path, &expand(expand_entries))).await?,
-    ))
+    )
 }
 
 /// Updates a Stripe subscription.
@@ -59,9 +60,31 @@ pub(crate) async fn update(
     options: &Options,
 ) -> Result<Box<stripe_shared::Subscription>> {
     let path = subscription_path(stripe_id)?;
-    Ok(Box::new(
-        Box::pin(cashier.request(StripeMethod::Post, &path, options)).await?,
-    ))
+    subscription_from(Box::pin(cashier.request(StripeMethod::Post, &path, options)).await?)
+}
+
+/// Decodes a Stripe subscription response.
+///
+/// A pending update lists the items it deletes as `{id, object, deleted}`
+/// stubs, which the subscription item type cannot hold. The stubs are
+/// dropped before decoding; the pending update keeps every item that stays
+/// or is added.
+fn subscription_from(mut value: JsonValue) -> Result<Box<stripe_shared::Subscription>> {
+    if let JsonValue::Object(subscription) = &mut value
+        && let Some(JsonValue::Object(pending)) = subscription.get_mut("pending_update")
+        && let Some(JsonValue::Array(items)) = pending.get_mut("subscription_items")
+    {
+        items.retain(|item| {
+            !matches!(item, JsonValue::Object(item) if matches!(item.get("deleted"), Some(JsonValue::Bool(true))))
+        });
+    }
+    miniserde::json::from_str(&miniserde::json::to_string(&value))
+        .map(Box::new)
+        .map_err(|_| {
+            Error::Stripe(StripeError::JSONDeserialize(
+                "error deserializing a Stripe subscription".to_owned(),
+            ))
+        })
 }
 
 /// Updates a Stripe subscription item.
