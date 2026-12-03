@@ -220,6 +220,7 @@ dependencies = [
  "async-stripe-types",
  "async-trait",
  "chrono",
+ "dotenvy",
  "httpmock",
  "miniserde",
  "serde",

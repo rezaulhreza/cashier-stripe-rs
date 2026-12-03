@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The Stripe test-mode tests stay ignored: CI has no Stripe secret key.
       - run: cargo test --workspace --all-features --locked
       - run: cargo test -p cashier-stripe-rs-sqlx --all-features --locked -- --include-ignored
 

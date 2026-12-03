@@ -23,6 +23,7 @@ async-stripe-client-core = "=1.0.0-rc.10"
 async-stripe-shared = "=1.0.0-rc.10"
 async-stripe-types = "=1.0.0-rc.10"
 httpmock = "0.9"
+dotenvy = "0.15"
 sqlx = { version = "0.9.1", default-features = false }
 
 [workspace.lints.rust]
