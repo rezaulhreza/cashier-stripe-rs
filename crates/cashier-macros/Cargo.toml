@@ -1,0 +1,25 @@
+[package]
+name = "cashier-stripe-rs-macros"
+version = "0.1.0"
+description = "The Billable derive macro of cashier-stripe-rs."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/cashier-stripe-rs"
+readme = "../../README.md"
+keywords = ["stripe", "billing", "derive"]
+categories = ["development-tools::procedural-macro-helpers"]
+
+[lib]
+name = "cashier_macros"
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+
+[lints]
+workspace = true

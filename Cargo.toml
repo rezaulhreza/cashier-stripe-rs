@@ -11,12 +11,14 @@ homepage = "https://github.com/rezaulhreza/cashier-stripe-rs"
 
 [workspace.dependencies]
 cashier-stripe-rs = { path = "crates/cashier", version = "0.1.0", default-features = false }
+cashier-stripe-rs-macros = { path = "crates/cashier-macros", version = "0.1.0" }
 serde = "1"
 serde_json = "1"
 thiserror = "2"
 async-trait = "0.1"
 uuid = { version = "1", default-features = false }
 chrono = { version = "0.4", default-features = false }
+chrono-tz = { version = "0.10", default-features = false }
 tokio = "1"
 miniserde = "0.1"
 serde_qs = "1.1.3"
@@ -26,6 +28,7 @@ async-stripe-shared = "=1.0.0-rc.10"
 async-stripe-types = "=1.0.0-rc.10"
 httpmock = "0.9"
 dotenvy = "0.15"
+trybuild = "1"
 sqlx = { version = "0.9.1", default-features = false }
 
 [workspace.lints.rust]

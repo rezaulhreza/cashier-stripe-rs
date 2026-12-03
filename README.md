@@ -35,17 +35,28 @@ The library is imported as `cashier`. Rust 1.94 or newer is required.
 
 ## Quick start
 
-Implement `Billable` for your model:
+Derive `Billable` for your model:
 
 ```rust
 use cashier::prelude::*;
 
+#[derive(Billable)]
 struct User {
     id: i64,
     email: String,
     stripe_id: Option<String>,
 }
+```
 
+The derive reads the key from `id`, the Stripe customer ID from `stripe_id`,
+and sends `name`, `email` and `phone` to Stripe when the struct has them.
+`pm_type`, `pm_last_four` and `trial_ends_at` fields are picked up too. Mark
+other fields with `#[billable(id)]`, `#[billable(name)]`, `#[billable(email)]`
+or `#[billable(phone)]`.
+
+For any other model, implement the trait by hand:
+
+```rust
 impl Billable for User {
     fn billable_id(&self) -> BillableId {
         BillableId::Int(self.id)

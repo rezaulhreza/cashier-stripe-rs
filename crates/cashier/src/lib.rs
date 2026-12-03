@@ -1,7 +1,7 @@
 //! Framework-agnostic Stripe billing for Rust.
 //!
-//! Implement [`Billable`] for your own model. Then call the methods of
-//! [`ManagesCustomer`] to manage its Stripe customer.
+//! Derive or implement [`Billable`](trait@Billable) for your own model. Then
+//! call the methods of [`ManagesCustomer`] to manage its Stripe customer.
 //!
 //! # Quick start
 //!
@@ -9,28 +9,11 @@
 //! use cashier::prelude::*;
 //! use cashier::store::MemoryStore;
 //!
+//! #[derive(Billable)]
 //! struct User {
 //!     id: i64,
 //!     email: String,
 //!     stripe_id: Option<String>,
-//! }
-//!
-//! impl Billable for User {
-//!     fn billable_id(&self) -> BillableId {
-//!         BillableId::Int(self.id)
-//!     }
-//!
-//!     fn stripe_id(&self) -> Option<&str> {
-//!         self.stripe_id.as_deref()
-//!     }
-//!
-//!     fn set_stripe_id(&mut self, stripe_id: Option<String>) {
-//!         self.stripe_id = stripe_id;
-//!     }
-//!
-//!     fn stripe_email(&self) -> Option<String> {
-//!         Some(self.email.clone())
-//!     }
 //! }
 //!
 //! # async fn run() -> Result<()> {
@@ -47,6 +30,34 @@
 //! println!("Stripe customer {}", customer.id);
 //! # Ok(())
 //! # }
+//! ```
+//!
+//! The derive reads the billable key from `id` and the Stripe customer ID
+//! from `stripe_id`, and sends `email` to Stripe. The
+//! [`Billable`](trait@Billable) documentation lists every field it reads.
+//! For any other model, implement the trait by hand:
+//!
+//! ```
+//! use cashier::prelude::*;
+//!
+//! struct Team {
+//!     uuid: uuid::Uuid,
+//!     stripe_customer: Option<String>,
+//! }
+//!
+//! impl Billable for Team {
+//!     fn billable_id(&self) -> BillableId {
+//!         BillableId::Uuid(self.uuid)
+//!     }
+//!
+//!     fn stripe_id(&self) -> Option<&str> {
+//!         self.stripe_customer.as_deref()
+//!     }
+//!
+//!     fn set_stripe_id(&mut self, stripe_id: Option<String>) {
+//!         self.stripe_customer = stripe_id;
+//!     }
+//! }
 //! ```
 //!
 //! [`CashierConfig::from_env`] reads `STRIPE_SECRET` and the other variables
@@ -102,6 +113,11 @@ pub mod testing;
 
 pub use billable::{Address, Billable, ManagesCustomer};
 pub use cashier::{Cashier, RequestOptions};
+/// Derives [`Billable`](trait@Billable) from the field names of a struct.
+///
+/// The [`Billable`](trait@Billable) trait documentation lists the fields
+/// and attributes that the derive reads.
+pub use cashier_macros::Billable;
 pub use config::{CashierConfig, CashierConfigBuilder};
 pub use error::{Error, Result};
 pub use options::Options;
@@ -117,5 +133,25 @@ pub use stripe_types;
 /// Items used by exported macros. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use chrono;
     pub use serde_json;
+
+    /// A field that the `Billable` derive sends to Stripe as a name, email
+    /// or phone.
+    pub trait BillableField {
+        /// The value to send, or `None` for no value.
+        fn to_stripe_value(&self) -> Option<String>;
+    }
+
+    impl BillableField for String {
+        fn to_stripe_value(&self) -> Option<String> {
+            Some(self.clone())
+        }
+    }
+
+    impl BillableField for Option<String> {
+        fn to_stripe_value(&self) -> Option<String> {
+            self.clone()
+        }
+    }
 }

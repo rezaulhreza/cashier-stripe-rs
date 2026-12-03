@@ -33,6 +33,18 @@ impl From<i64> for BillableId {
     }
 }
 
+impl From<i32> for BillableId {
+    fn from(id: i32) -> Self {
+        Self::Int(i64::from(id))
+    }
+}
+
+impl From<u32> for BillableId {
+    fn from(id: u32) -> Self {
+        Self::Int(i64::from(id))
+    }
+}
+
 impl From<uuid::Uuid> for BillableId {
     fn from(id: uuid::Uuid) -> Self {
         Self::Uuid(id)

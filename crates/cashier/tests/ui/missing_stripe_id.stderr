@@ -1,0 +1,5 @@
+error: `#[derive(Billable)]` needs a `stripe_id: Option<String>` field
+ --> tests/ui/missing_stripe_id.rs:4:8
+  |
+4 | struct User {
+  |        ^^^^

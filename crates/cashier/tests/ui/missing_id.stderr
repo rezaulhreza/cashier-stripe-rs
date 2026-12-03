@@ -1,0 +1,5 @@
+error: `#[derive(Billable)]` needs an `id` field or a field marked `#[billable(id)]`
+ --> tests/ui/missing_id.rs:4:8
+  |
+4 | struct User {
+  |        ^^^^

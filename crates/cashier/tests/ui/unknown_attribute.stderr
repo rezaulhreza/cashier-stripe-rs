@@ -1,0 +1,5 @@
+error: unknown field attribute; expected `id`, `name`, `email` or `phone`
+ --> tests/ui/unknown_attribute.rs:6:16
+  |
+6 |     #[billable(address)]
+  |                ^^^^^^^

@@ -1,0 +1,5 @@
+error: `#[derive(Billable)]` needs a struct with named fields
+ --> tests/ui/enum_input.rs:4:6
+  |
+4 | enum Account {
+  |      ^^^^^^^
