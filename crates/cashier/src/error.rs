@@ -11,6 +11,11 @@ pub enum Error {
     /// for example the environment variable `STRIPE_SECRET`.
     #[error("missing required configuration: {0}")]
     MissingConfig(&'static str),
+
+    /// A value cannot become an options map: it does not serialise, or it
+    /// serialises to something other than a JSON object. The payload says why.
+    #[error("invalid options: {0}")]
+    InvalidOptions(String),
 }
 
 /// A `Result` that uses [`Error`] as the default error type.
