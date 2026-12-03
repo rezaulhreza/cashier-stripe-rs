@@ -1,7 +1,9 @@
 //! Framework-agnostic Stripe billing for Rust.
 //!
 //! Derive or implement [`Billable`](trait@Billable) for your own model. Then
-//! call the methods of [`ManagesCustomer`] to manage its Stripe customer.
+//! call the methods of [`ManagesCustomer`] to manage its Stripe customer, and
+//! the methods of [`ManagesSubscriptions`] to start and check its
+//! subscriptions.
 //!
 //! # Quick start
 //!
@@ -75,6 +77,37 @@
 //!
 //! The Stripe client uses `native-tls` by default. See [TLS](#tls) to use
 //! Rustls.
+//!
+//! # Subscriptions
+//!
+//! [`ManagesSubscriptions::new_subscription`] returns a
+//! [`SubscriptionBuilder`]. Its finishers create the Stripe subscription and
+//! store it with its items. The checks, such as
+//! [`subscribed`](ManagesSubscriptions::subscribed), read the store and send
+//! no request. The changes on [`Subscription`], such as
+//! [`swap`](Subscription::swap) and [`cancel`](Subscription::cancel), go to
+//! Stripe first, then to the store, then to the struct.
+//!
+//! ```no_run
+//! use cashier::prelude::*;
+//!
+//! # async fn run(user: &mut impl Billable) -> Result<()> {
+//! user.new_subscription("default", "price_monthly")
+//!     .trial_days(14)
+//!     .create(Some("pm_123"))
+//!     .await?;
+//!
+//! if let Some(mut subscription) = user.subscription("default").await? {
+//!     subscription.swap("price_yearly").await?;
+//!     subscription.cancel(Options::new()).await?;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A change that leaves a payment incomplete returns
+//! [`Error::IncompletePayment`] with the [`Payment`], after the store has the
+//! new state.
 //!
 //! # TLS
 //!
