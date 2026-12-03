@@ -4,6 +4,9 @@ mod config;
 mod error;
 pub mod money;
 mod options;
+pub mod store;
+#[cfg(feature = "test-support")]
+pub mod testing;
 
 pub use config::{CashierConfig, CashierConfigBuilder};
 pub use error::{Error, Result};

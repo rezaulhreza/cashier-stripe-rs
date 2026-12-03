@@ -16,6 +16,10 @@ pub enum Error {
     /// serialises to something other than a JSON object. The payload says why.
     #[error("invalid options: {0}")]
     InvalidOptions(String),
+
+    /// The store failed. The payload says why.
+    #[error(transparent)]
+    Store(#[from] crate::store::StoreError),
 }
 
 /// A `Result` that uses [`Error`] as the default error type.
@@ -29,5 +33,12 @@ mod tests {
     fn error_is_send_sync_static() {
         fn assert_bounds<T: Send + Sync + 'static>() {}
         assert_bounds::<Error>();
+    }
+
+    #[test]
+    fn store_error_converts_and_keeps_its_message() {
+        let e: Error = crate::store::StoreError::BillableNotFound(7.into()).into();
+        assert!(matches!(e, Error::Store(_)));
+        assert_eq!(e.to_string(), "no billable with ID 7");
     }
 }

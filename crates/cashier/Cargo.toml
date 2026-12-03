@@ -11,10 +11,27 @@ categories = ["api-bindings", "web-programming"]
 [lib]
 name = "cashier"
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# Exposes `cashier::testing`, the conformance suite for `Store` implementations.
+test-support = []
+
 [dependencies]
+async-trait.workspace = true
+chrono.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "memory_store"
+required-features = ["test-support"]
 
 [lints]
 workspace = true
