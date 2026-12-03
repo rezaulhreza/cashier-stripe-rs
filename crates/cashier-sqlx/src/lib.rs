@@ -2,9 +2,10 @@
 //! MySQL and SQLite.
 //!
 //! [`SqlxStore`] reads and writes the Stripe customer columns of the billable
-//! table: `stripe_id`, `pm_type`, `pm_last_four` and `trial_ends_at`. The crate
-//! also ships migrations that add those columns to the `users` table and
-//! create the `subscriptions` and `subscription_items` tables.
+//! table (`stripe_id`, `pm_type`, `pm_last_four` and `trial_ends_at`) and the
+//! `subscriptions` and `subscription_items` tables. The crate also ships
+//! migrations that add those columns to the `users` table and create the two
+//! subscription tables.
 //!
 //! Enable the feature of each database you use: `postgres`, `mysql` or
 //! `sqlite`. No backend is on by default.
@@ -97,12 +98,19 @@
     )
 )]
 
+use std::collections::HashMap;
 use std::fmt;
 
 use async_trait::async_trait;
-use cashier::store::{BillableId, BillableRecord, Store, StoreError};
+use cashier::store::{
+    BillableId, BillableRecord, NewSubscription, NewSubscriptionItem, Store, StoreError,
+    SubscriptionItemRecord, SubscriptionQuery, SubscriptionRecord,
+};
+use chrono::{DateTime, SubsecRound, Utc};
+use chrono_tz::Tz;
 use sqlx::types::Uuid;
 use sqlx::types::chrono::NaiveDateTime;
+use sqlx::{Arguments, Database, Encode, Type};
 
 #[cfg(feature = "mysql")]
 mod mysql;
@@ -111,8 +119,10 @@ mod postgres;
 mod sql;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+mod time;
 
-use sql::{Dialect, Queries, validate_identifier};
+use sql::{Dialect, Queries, Value, validate_identifier};
+use time::{from_naive, to_naive, to_naive_exact};
 
 /// The type of the billable key, the primary key of the billable table.
 ///
@@ -141,12 +151,14 @@ impl KeyType {
     }
 }
 
-/// The table and column names of a store.
+/// The table and column names and the time zone of a store.
 #[derive(Debug, Clone)]
 struct Settings {
     table: String,
     key: String,
     key_type: KeyType,
+    foreign_key: String,
+    timezone: Tz,
 }
 
 impl Default for Settings {
@@ -155,6 +167,8 @@ impl Default for Settings {
             table: "users".to_owned(),
             key: "id".to_owned(),
             key_type: KeyType::Int,
+            foreign_key: "user_id".to_owned(),
+            timezone: Tz::UTC,
         }
     }
 }
@@ -199,6 +213,30 @@ impl Pool {
     }
 }
 
+/// Runs `$body` with `$backend` naming the module of the database of
+/// `$store` and `$pool` its pool.
+macro_rules! with_backend {
+    ($store:expr, |$backend:ident, $pool:ident| $body:expr) => {
+        match $store.pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(ref $pool) => {
+                use crate::postgres as $backend;
+                $body
+            }
+            #[cfg(feature = "mysql")]
+            Pool::MySql(ref $pool) => {
+                use crate::mysql as $backend;
+                $body
+            }
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(ref $pool) => {
+                use crate::sqlite as $backend;
+                $body
+            }
+        }
+    };
+}
+
 /// A billable key in the form a query binds.
 #[derive(Debug, Clone, Copy)]
 enum Key<'a> {
@@ -225,37 +263,27 @@ impl<'a> Key<'a> {
             }),
         }
     }
-}
 
-/// A row of the billable table as a backend reads it. The key is text.
-struct RawRecord {
-    key: String,
-    stripe_id: Option<String>,
-    pm_type: Option<String>,
-    pm_last_four: Option<String>,
-    trial_ends_at: Option<NaiveDateTime>,
-}
-
-impl RawRecord {
-    fn into_record(self, key_type: KeyType) -> Result<BillableRecord, StoreError> {
-        let id = match key_type {
-            KeyType::Int => self
-                .key
-                .parse()
-                .map(BillableId::Int)
-                .map_err(|error| invalid_key(&self.key, "an integer", &error))?,
-            KeyType::Uuid => Uuid::parse_str(&self.key)
-                .map(BillableId::Uuid)
-                .map_err(|error| invalid_key(&self.key, "a UUID", &error))?,
-            KeyType::Text => BillableId::Text(self.key),
-        };
-        Ok(BillableRecord {
-            id,
-            stripe_id: self.stripe_id,
-            pm_type: self.pm_type,
-            pm_last_four: self.pm_last_four,
-            trial_ends_at: self.trial_ends_at,
+    fn value(self, dialect: &Dialect) -> Value {
+        dialect.value(match self {
+            Self::Int(id) => Value::Int(id),
+            Self::Uuid(id) => Value::Uuid(id),
+            Self::Text(id) => Value::Text(id.to_owned()),
         })
+    }
+}
+
+/// Parses a billable key that a query read as text.
+fn parse_key(key: String, key_type: KeyType) -> Result<BillableId, StoreError> {
+    match key_type {
+        KeyType::Int => key
+            .parse()
+            .map(BillableId::Int)
+            .map_err(|error| invalid_key(&key, "an integer", &error)),
+        KeyType::Uuid => Uuid::parse_str(&key)
+            .map(BillableId::Uuid)
+            .map_err(|error| invalid_key(&key, "a UUID", &error)),
+        KeyType::Text => Ok(BillableId::Text(key)),
     }
 }
 
@@ -267,7 +295,142 @@ fn backend_error(error: sqlx::Error) -> StoreError {
     StoreError::Backend(Box::new(error))
 }
 
-/// A [`Store`] that keeps the Stripe customer columns in a SQL database.
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(e) if e.is_unique_violation())
+}
+
+/// Maps a unique violation on a Stripe ID column to
+/// [`StoreError::DuplicateStripeId`].
+fn write_error(error: sqlx::Error, stripe_id: &str) -> StoreError {
+    if is_unique_violation(&error) {
+        StoreError::DuplicateStripeId(stripe_id.to_owned())
+    } else {
+        backend_error(error)
+    }
+}
+
+/// Which insert of [`Store::insert_subscription`] failed.
+#[derive(Debug)]
+pub(crate) struct InsertError {
+    /// `None` for the subscription row or the transaction, `Some(index)` for
+    /// the item at `index`.
+    item: Option<usize>,
+    /// Whether the subscription row failed, as opposed to the transaction.
+    subscription: bool,
+    error: sqlx::Error,
+}
+
+impl InsertError {
+    pub(crate) fn subscription(error: sqlx::Error) -> Self {
+        Self {
+            item: None,
+            subscription: true,
+            error,
+        }
+    }
+
+    pub(crate) fn item(index: usize, error: sqlx::Error) -> Self {
+        Self {
+            item: Some(index),
+            subscription: false,
+            error,
+        }
+    }
+
+    pub(crate) fn other(error: sqlx::Error) -> Self {
+        Self {
+            item: None,
+            subscription: false,
+            error,
+        }
+    }
+}
+
+/// Binds `values` in order.
+pub(crate) fn arguments<DB>(values: &[Value]) -> Result<DB::Arguments, sqlx::Error>
+where
+    DB: Database,
+    i64: for<'t> Encode<'t, DB> + Type<DB>,
+    Option<i64>: for<'t> Encode<'t, DB> + Type<DB>,
+    String: for<'t> Encode<'t, DB> + Type<DB>,
+    Option<String>: for<'t> Encode<'t, DB> + Type<DB>,
+    Option<NaiveDateTime>: for<'t> Encode<'t, DB> + Type<DB>,
+    Uuid: for<'t> Encode<'t, DB> + Type<DB>,
+{
+    let mut arguments = DB::Arguments::default();
+    for value in values {
+        match value {
+            Value::Int(value) => arguments.add(*value),
+            Value::OptInt(value) => arguments.add(*value),
+            Value::Text(value) => arguments.add(value.clone()),
+            Value::OptText(value) => arguments.add(value.clone()),
+            Value::OptTime(value) => arguments.add(*value),
+            Value::Uuid(value) => arguments.add(*value),
+        }
+        .map_err(sqlx::Error::Encode)?;
+    }
+    Ok(arguments)
+}
+
+/// A row of the billable table: key as text, `stripe_id`, `pm_type`,
+/// `pm_last_four`, `trial_ends_at`.
+type BillableRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<NaiveDateTime>,
+);
+
+/// A row of `subscriptions`: `id`, billable key as text, `type`,
+/// `stripe_id`, `stripe_status`, `stripe_price`, `quantity`,
+/// `trial_ends_at`, `ends_at`, `created_at`, `updated_at`.
+type SubscriptionRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<NaiveDateTime>,
+    Option<NaiveDateTime>,
+    Option<NaiveDateTime>,
+    Option<NaiveDateTime>,
+);
+
+/// A row of `subscription_items`: `id`, `subscription_id`, `stripe_id`,
+/// `stripe_product`, `stripe_price`, `meter_id`, `quantity`,
+/// `meter_event_name`, `created_at`, `updated_at`.
+type ItemRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<NaiveDateTime>,
+    Option<NaiveDateTime>,
+);
+
+fn quantity_value(quantity: Option<u64>) -> Result<Value, StoreError> {
+    quantity
+        .map(i64::try_from)
+        .transpose()
+        .map(Value::OptInt)
+        .map_err(|_| StoreError::Backend(format!("quantity {quantity:?} is too large").into()))
+}
+
+fn quantity_from(quantity: Option<i64>) -> Result<Option<u64>, StoreError> {
+    quantity.map(u64::try_from).transpose().map_err(|_| {
+        StoreError::Backend(format!("stored quantity {quantity:?} is negative").into())
+    })
+}
+
+/// A [`Store`] that keeps the Stripe customer columns and the subscriptions in
+/// a SQL database.
 ///
 /// Create one with `SqlxStore::postgres`, `SqlxStore::mysql` or
 /// `SqlxStore::sqlite`, set the names of the billable table and its columns
@@ -290,6 +453,14 @@ fn backend_error(error: sqlx::Error) -> StoreError {
 /// - `trial_ends_at`: a nullable timestamp without time zone, such as
 ///   `timestamp` on Postgres and MySQL or `datetime` on SQLite. A Postgres
 ///   `timestamptz` column fails to decode.
+///
+/// The `subscriptions` and `subscription_items` tables need the columns that
+/// the migrations of this crate create. Every timestamp column holds a
+/// timestamp without time zone. The foreign key column of `subscriptions`,
+/// `user_id` by default, has the type of the billable key.
+///
+/// A subscription and its items are inserted in one transaction. The other
+/// writes are single statements.
 ///
 /// # Transactions
 ///
@@ -361,38 +532,178 @@ impl SqlxStore {
         SqlxStoreBuilder::new(Pool::Sqlite(pool))
     }
 
-    async fn find(&self, stripe_id: &str) -> Result<Option<RawRecord>, StoreError> {
-        match self.pool {
-            #[cfg(feature = "postgres")]
-            Pool::Postgres(ref pool) => postgres::find(pool, &self.queries, stripe_id).await,
-            #[cfg(feature = "mysql")]
-            Pool::MySql(ref pool) => mysql::find(pool, &self.queries, stripe_id).await,
-            #[cfg(feature = "sqlite")]
-            Pool::Sqlite(ref pool) => sqlite::find(pool, &self.queries, stripe_id).await,
+    fn dialect(&self) -> Dialect {
+        self.pool.dialect()
+    }
+
+    fn zone(&self) -> Tz {
+        self.settings.timezone
+    }
+
+    /// The bound form of an instant: its local time in the store time zone.
+    fn time(&self, at: Option<DateTime<Utc>>) -> Value {
+        Value::OptTime(at.map(|at| to_naive(at, self.zone())))
+    }
+
+    /// The instant that reading `at` back from the database gives.
+    fn stored(&self, at: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+        at.map(|at| from_naive(to_naive(at, self.zone()), self.zone()))
+    }
+
+    fn read_time(&self, naive: Option<NaiveDateTime>) -> Option<DateTime<Utc>> {
+        naive.map(|naive| from_naive(naive, self.zone()))
+    }
+
+    async fn execute(&self, sql: &str, values: &[Value]) -> Result<u64, sqlx::Error> {
+        with_backend!(self, |backend, pool| backend::execute(pool, sql, values)
+            .await)
+    }
+
+    async fn insert(&self, sql: &str, values: &[Value]) -> Result<i64, sqlx::Error> {
+        with_backend!(self, |backend, pool| backend::insert(pool, sql, values)
+            .await)
+    }
+
+    async fn count(&self, sql: &str, values: &[Value]) -> Result<i64, StoreError> {
+        let rows: Vec<(i64,)> = with_backend!(self, |backend, pool| {
+            backend::fetch(pool, sql, values).await
+        })
+        .map_err(backend_error)?;
+        Ok(rows.first().map_or(0, |row| row.0))
+    }
+
+    async fn billable_rows(
+        &self,
+        sql: &str,
+        values: &[Value],
+    ) -> Result<Vec<BillableRow>, StoreError> {
+        with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+            .await)
+        .map_err(backend_error)
+    }
+
+    async fn subscription_rows(
+        &self,
+        sql: &str,
+        values: &[Value],
+    ) -> Result<Vec<SubscriptionRow>, StoreError> {
+        with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+            .await)
+        .map_err(backend_error)
+    }
+
+    async fn item_rows(&self, sql: &str, values: &[Value]) -> Result<Vec<ItemRow>, StoreError> {
+        with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+            .await)
+        .map_err(backend_error)
+    }
+
+    fn billable_record(&self, row: BillableRow) -> Result<BillableRecord, StoreError> {
+        let (key, stripe_id, pm_type, pm_last_four, trial_ends_at) = row;
+        Ok(BillableRecord {
+            id: parse_key(key, self.settings.key_type)?,
+            stripe_id,
+            pm_type,
+            pm_last_four,
+            trial_ends_at: self.read_time(trial_ends_at),
+        })
+    }
+
+    fn subscription_record(&self, row: SubscriptionRow) -> Result<SubscriptionRecord, StoreError> {
+        let (
+            id,
+            key,
+            type_,
+            stripe_id,
+            status,
+            stripe_price,
+            quantity,
+            trial,
+            ends,
+            created,
+            updated,
+        ) = row;
+        let Ok(stripe_status) = status.parse();
+        Ok(SubscriptionRecord {
+            id,
+            billable_id: parse_key(key, self.settings.key_type)?,
+            type_,
+            stripe_id,
+            stripe_status,
+            stripe_price,
+            quantity: quantity_from(quantity)?,
+            trial_ends_at: self.read_time(trial),
+            ends_at: self.read_time(ends),
+            created_at: self.read_time(created),
+            updated_at: self.read_time(updated),
+            items: Vec::new(),
+        })
+    }
+
+    fn item_record(&self, row: ItemRow) -> Result<SubscriptionItemRecord, StoreError> {
+        let (
+            id,
+            subscription_id,
+            stripe_id,
+            stripe_product,
+            stripe_price,
+            meter_id,
+            quantity,
+            meter_event_name,
+            created,
+            updated,
+        ) = row;
+        Ok(SubscriptionItemRecord {
+            id,
+            subscription_id,
+            stripe_id,
+            stripe_product,
+            stripe_price,
+            meter_id,
+            quantity: quantity_from(quantity)?,
+            meter_event_name,
+            created_at: self.read_time(created),
+            updated_at: self.read_time(updated),
+        })
+    }
+
+    /// Runs an update of one billable row and reports a missing row.
+    async fn update_billable(
+        &self,
+        sql: &str,
+        mut values: Vec<Value>,
+        id: &BillableId,
+    ) -> Result<(), StoreError> {
+        let key = Key::new(id, self.settings.key_type)?.value(&self.dialect());
+        values.push(key.clone());
+        if self.execute(sql, &values).await.map_err(backend_error)? > 0 {
+            return Ok(());
+        }
+        // A connection can count changed rows instead of matched rows, so an
+        // update that writes the values already stored reports zero. Only a
+        // missing row is an error.
+        if self.count(&self.queries.billable_exists, &[key]).await? > 0 {
+            Ok(())
+        } else {
+            Err(StoreError::BillableNotFound(id.clone()))
         }
     }
 
-    async fn update(&self, key: &Key<'_>, stripe_id: Option<&str>) -> Result<u64, StoreError> {
-        match self.pool {
-            #[cfg(feature = "postgres")]
-            Pool::Postgres(ref pool) => postgres::set(pool, &self.queries, key, stripe_id).await,
-            #[cfg(feature = "mysql")]
-            Pool::MySql(ref pool) => mysql::set(pool, &self.queries, key, stripe_id).await,
-            #[cfg(feature = "sqlite")]
-            Pool::Sqlite(ref pool) => sqlite::set(pool, &self.queries, key, stripe_id).await,
-        }
+    fn item_values(item: &NewSubscriptionItem) -> Result<Vec<Value>, StoreError> {
+        Ok(vec![
+            Value::Text(item.stripe_id.clone()),
+            Value::Text(item.stripe_product.clone()),
+            Value::Text(item.stripe_price.clone()),
+            Value::OptText(item.meter_id.clone()),
+            quantity_value(item.quantity)?,
+            Value::OptText(item.meter_event_name.clone()),
+        ])
     }
+}
 
-    async fn exists(&self, key: &Key<'_>) -> Result<bool, StoreError> {
-        match self.pool {
-            #[cfg(feature = "postgres")]
-            Pool::Postgres(ref pool) => postgres::exists(pool, &self.queries, key).await,
-            #[cfg(feature = "mysql")]
-            Pool::MySql(ref pool) => mysql::exists(pool, &self.queries, key).await,
-            #[cfg(feature = "sqlite")]
-            Pool::Sqlite(ref pool) => sqlite::exists(pool, &self.queries, key).await,
-        }
-    }
+/// The current time with whole seconds, as a `timestamp(0)` column holds it.
+fn now() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(0)
 }
 
 #[async_trait]
@@ -401,9 +712,15 @@ impl Store for SqlxStore {
         &self,
         stripe_id: &str,
     ) -> Result<Option<BillableRecord>, StoreError> {
-        self.find(stripe_id)
-            .await?
-            .map(|raw| raw.into_record(self.settings.key_type))
+        let rows = self
+            .billable_rows(
+                &self.queries.find_by_stripe_id,
+                &[Value::Text(stripe_id.to_owned())],
+            )
+            .await?;
+        rows.into_iter()
+            .next()
+            .map(|row| self.billable_record(row))
             .transpose()
     }
 
@@ -412,18 +729,321 @@ impl Store for SqlxStore {
         id: &BillableId,
         stripe_id: Option<&str>,
     ) -> Result<(), StoreError> {
-        let key = Key::new(id, self.settings.key_type)?;
-        if self.update(&key, stripe_id).await? > 0 {
-            return Ok(());
-        }
-        // A connection can count changed rows instead of matched rows, so an
-        // update that writes the value already stored reports zero. Only a
-        // missing row is an error.
-        if self.exists(&key).await? {
+        let values = vec![Value::OptText(stripe_id.map(str::to_owned))];
+        self.update_billable(&self.queries.set_stripe_id, values, id)
+            .await
+    }
+
+    async fn find_billable(&self, id: &BillableId) -> Result<Option<BillableRecord>, StoreError> {
+        let key = Key::new(id, self.settings.key_type)?.value(&self.dialect());
+        let rows = self
+            .billable_rows(&self.queries.find_billable, &[key])
+            .await?;
+        rows.into_iter()
+            .next()
+            .map(|row| self.billable_record(row))
+            .transpose()
+    }
+
+    async fn set_billable_payment_method(
+        &self,
+        id: &BillableId,
+        pm_type: Option<&str>,
+        pm_last_four: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let values = vec![
+            Value::OptText(pm_type.map(str::to_owned)),
+            Value::OptText(pm_last_four.map(str::to_owned)),
+        ];
+        self.update_billable(&self.queries.set_payment_method, values, id)
+            .await
+    }
+
+    async fn set_billable_trial_ends_at(
+        &self,
+        id: &BillableId,
+        trial_ends_at: Option<DateTime<Utc>>,
+    ) -> Result<(), StoreError> {
+        let values = vec![self.time(trial_ends_at)];
+        self.update_billable(&self.queries.set_trial_ends_at, values, id)
+            .await
+    }
+
+    async fn insert_subscription(
+        &self,
+        subscription: &NewSubscription,
+    ) -> Result<SubscriptionRecord, StoreError> {
+        let dialect = self.dialect();
+        let key = Key::new(&subscription.billable_id, self.settings.key_type)?.value(&dialect);
+        let now = now();
+        let values = vec![
+            key,
+            Value::Text(subscription.type_.clone()),
+            Value::Text(subscription.stripe_id.clone()),
+            Value::Text(subscription.stripe_status.as_str().to_owned()),
+            Value::OptText(subscription.stripe_price.clone()),
+            quantity_value(subscription.quantity)?,
+            self.time(subscription.trial_ends_at),
+            self.time(subscription.ends_at),
+            self.time(Some(now)),
+            self.time(Some(now)),
+        ];
+        let items = subscription
+            .items
+            .iter()
+            .map(|item| {
+                let mut values = Self::item_values(item)?;
+                values.extend([self.time(Some(now)), self.time(Some(now))]);
+                Ok(values)
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+
+        let inserted = with_backend!(self, |backend, pool| {
+            backend::insert_subscription(
+                pool,
+                (&self.queries.insert_subscription, &values),
+                &self.queries.insert_item,
+                &items,
+            )
+            .await
+        });
+        let (id, item_ids) = inserted.map_err(|failure| {
+            let stripe_id = match failure.item {
+                Some(index) => subscription
+                    .items
+                    .get(index)
+                    .map(|item| item.stripe_id.as_str()),
+                None if failure.subscription => Some(subscription.stripe_id.as_str()),
+                None => None,
+            };
+            match stripe_id {
+                Some(stripe_id) => write_error(failure.error, stripe_id),
+                None => backend_error(failure.error),
+            }
+        })?;
+
+        let created = self.stored(Some(now));
+        Ok(SubscriptionRecord {
+            id,
+            billable_id: subscription.billable_id.clone(),
+            type_: subscription.type_.clone(),
+            stripe_id: subscription.stripe_id.clone(),
+            stripe_status: subscription.stripe_status.clone(),
+            stripe_price: subscription.stripe_price.clone(),
+            quantity: subscription.quantity,
+            trial_ends_at: self.stored(subscription.trial_ends_at),
+            ends_at: self.stored(subscription.ends_at),
+            created_at: created,
+            updated_at: created,
+            items: subscription
+                .items
+                .iter()
+                .zip(item_ids)
+                .map(|(item, item_id)| SubscriptionItemRecord {
+                    id: item_id,
+                    subscription_id: id,
+                    stripe_id: item.stripe_id.clone(),
+                    stripe_product: item.stripe_product.clone(),
+                    stripe_price: item.stripe_price.clone(),
+                    meter_id: item.meter_id.clone(),
+                    quantity: item.quantity,
+                    meter_event_name: item.meter_event_name.clone(),
+                    created_at: created,
+                    updated_at: created,
+                })
+                .collect(),
+        })
+    }
+
+    async fn update_subscription(
+        &self,
+        subscription: &SubscriptionRecord,
+    ) -> Result<(), StoreError> {
+        let dialect = self.dialect();
+        let key = Key::new(&subscription.billable_id, self.settings.key_type)?.value(&dialect);
+        let values = vec![
+            key,
+            Value::Text(subscription.type_.clone()),
+            Value::Text(subscription.stripe_id.clone()),
+            Value::Text(subscription.stripe_status.as_str().to_owned()),
+            Value::OptText(subscription.stripe_price.clone()),
+            quantity_value(subscription.quantity)?,
+            self.time(subscription.trial_ends_at),
+            self.time(subscription.ends_at),
+            self.time(subscription.created_at),
+            self.time(subscription.updated_at),
+            Value::Int(subscription.id),
+        ];
+        let changed = self
+            .execute(&self.queries.update_subscription, &values)
+            .await
+            .map_err(|error| write_error(error, &subscription.stripe_id))?;
+        if changed > 0
+            || self
+                .count(
+                    &self.queries.subscription_exists,
+                    &[Value::Int(subscription.id)],
+                )
+                .await?
+                > 0
+        {
             Ok(())
         } else {
-            Err(StoreError::BillableNotFound(id.clone()))
+            Err(StoreError::SubscriptionNotFound(subscription.id))
         }
+    }
+
+    async fn find_subscription_by_stripe_id(
+        &self,
+        stripe_id: &str,
+    ) -> Result<Option<SubscriptionRecord>, StoreError> {
+        let query = SubscriptionQuery::new().stripe_id(stripe_id);
+        Ok(self.subscriptions(&query).await?.into_iter().next())
+    }
+
+    async fn subscriptions(
+        &self,
+        query: &SubscriptionQuery,
+    ) -> Result<Vec<SubscriptionRecord>, StoreError> {
+        let dialect = self.dialect();
+        let key = query
+            .billable_id
+            .as_ref()
+            .map(|id| Key::new(id, self.settings.key_type).map(|key| key.value(&dialect)))
+            .transpose()?;
+        let now = to_naive_exact(query.now, self.zone());
+        let (sql, values) = self.queries.subscriptions(&dialect, query, key, now);
+        let mut records = self
+            .subscription_rows(&sql, &values)
+            .await?
+            .into_iter()
+            .map(|row| self.subscription_record(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        if records.is_empty() {
+            return Ok(records);
+        }
+
+        let ids: Vec<i64> = records.iter().map(|record| record.id).collect();
+        let (sql, values) = self.queries.items_of(&dialect, &ids);
+        let mut items: HashMap<i64, Vec<SubscriptionItemRecord>> = HashMap::new();
+        for row in self.item_rows(&sql, &values).await? {
+            let item = self.item_record(row)?;
+            items.entry(item.subscription_id).or_default().push(item);
+        }
+        for record in &mut records {
+            record.items = items.remove(&record.id).unwrap_or_default();
+        }
+        Ok(records)
+    }
+
+    async fn upsert_subscription_item(
+        &self,
+        subscription_id: i64,
+        item: &NewSubscriptionItem,
+    ) -> Result<SubscriptionItemRecord, StoreError> {
+        if self
+            .count(
+                &self.queries.subscription_exists,
+                &[Value::Int(subscription_id)],
+            )
+            .await?
+            == 0
+        {
+            return Err(StoreError::SubscriptionNotFound(subscription_id));
+        }
+        let now = now();
+        let existing = self
+            .item_rows(
+                &self.queries.find_item,
+                &[
+                    Value::Int(subscription_id),
+                    Value::Text(item.stripe_id.clone()),
+                ],
+            )
+            .await?
+            .into_iter()
+            .next()
+            .map(|row| self.item_record(row))
+            .transpose()?;
+
+        if let Some(existing) = existing {
+            let updated = SubscriptionItemRecord {
+                stripe_product: item.stripe_product.clone(),
+                stripe_price: item.stripe_price.clone(),
+                meter_id: item.meter_id.clone(),
+                quantity: item.quantity,
+                meter_event_name: item.meter_event_name.clone(),
+                updated_at: self.stored(Some(now)),
+                ..existing
+            };
+            self.update_subscription_item(&updated).await?;
+            return Ok(updated);
+        }
+
+        let mut values = vec![Value::Int(subscription_id)];
+        values.extend(Self::item_values(item)?);
+        values.extend([self.time(Some(now)), self.time(Some(now))]);
+        let id = self
+            .insert(&self.queries.insert_item, &values)
+            .await
+            .map_err(|error| write_error(error, &item.stripe_id))?;
+        let created = self.stored(Some(now));
+        Ok(SubscriptionItemRecord {
+            id,
+            subscription_id,
+            stripe_id: item.stripe_id.clone(),
+            stripe_product: item.stripe_product.clone(),
+            stripe_price: item.stripe_price.clone(),
+            meter_id: item.meter_id.clone(),
+            quantity: item.quantity,
+            meter_event_name: item.meter_event_name.clone(),
+            created_at: created,
+            updated_at: created,
+        })
+    }
+
+    async fn update_subscription_item(
+        &self,
+        item: &SubscriptionItemRecord,
+    ) -> Result<(), StoreError> {
+        let values = vec![
+            Value::Int(item.subscription_id),
+            Value::Text(item.stripe_id.clone()),
+            Value::Text(item.stripe_product.clone()),
+            Value::Text(item.stripe_price.clone()),
+            Value::OptText(item.meter_id.clone()),
+            quantity_value(item.quantity)?,
+            Value::OptText(item.meter_event_name.clone()),
+            self.time(item.created_at),
+            self.time(item.updated_at),
+            Value::Int(item.id),
+        ];
+        let changed = self
+            .execute(&self.queries.update_item, &values)
+            .await
+            .map_err(|error| write_error(error, &item.stripe_id))?;
+        if changed > 0
+            || self
+                .count(&self.queries.item_exists, &[Value::Int(item.id)])
+                .await?
+                > 0
+        {
+            Ok(())
+        } else {
+            Err(StoreError::SubscriptionItemNotFound(item.id))
+        }
+    }
+
+    async fn delete_subscription_items(
+        &self,
+        subscription_id: i64,
+        keep_stripe_ids: &[&str],
+    ) -> Result<(), StoreError> {
+        let (sql, values) =
+            self.queries
+                .delete_items(&self.dialect(), subscription_id, keep_stripe_ids);
+        self.execute(&sql, &values).await.map_err(backend_error)?;
+        Ok(())
     }
 }
 
@@ -485,6 +1105,7 @@ impl SqlxStoreBuilder {
     pub fn build(self) -> Result<SqlxStore, StoreError> {
         validate_identifier(&self.settings.table)?;
         validate_identifier(&self.settings.key)?;
+        validate_identifier(&self.settings.foreign_key)?;
         let queries = self.pool.dialect().queries(&self.settings);
         Ok(SqlxStore {
             pool: self.pool,

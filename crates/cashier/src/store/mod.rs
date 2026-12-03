@@ -1,14 +1,24 @@
-//! Storage for the billable data that Cashier reads and writes.
+//! Storage for the billable and subscription data that Cashier reads and
+//! writes.
 //!
 //! A [`Store`] holds the Stripe customer columns that Cashier adds to a
-//! billable, such as `stripe_id`. [`MemoryStore`] keeps them in process. A
+//! billable, such as `stripe_id`, and the `subscriptions` and
+//! `subscription_items` rows. [`MemoryStore`] keeps them in process. A
 //! database crate provides the persistent implementations.
 
 mod memory;
+mod query;
+mod records;
 
 use std::fmt;
 
+use chrono::{DateTime, Utc};
+
 pub use memory::MemoryStore;
+pub use query::{SubscriptionQuery, SubscriptionScope};
+pub use records::{
+    NewSubscription, NewSubscriptionItem, SubscriptionItemRecord, SubscriptionRecord,
+};
 
 /// The primary key of a billable.
 ///
@@ -87,8 +97,8 @@ pub struct BillableRecord {
     pub pm_type: Option<String>,
     /// The last four digits of the default payment method.
     pub pm_last_four: Option<String>,
-    /// The end of the generic trial, in UTC.
-    pub trial_ends_at: Option<chrono::NaiveDateTime>,
+    /// The end of the generic trial.
+    pub trial_ends_at: Option<DateTime<Utc>>,
 }
 
 /// The error returned by a [`Store`].
@@ -101,6 +111,19 @@ pub enum StoreError {
     /// No billable has the given key.
     #[error("no billable with ID {0}")]
     BillableNotFound(BillableId),
+
+    /// No subscription has the given primary key.
+    #[error("no subscription with ID {0}")]
+    SubscriptionNotFound(i64),
+
+    /// No subscription item has the given primary key.
+    #[error("no subscription item with ID {0}")]
+    SubscriptionItemNotFound(i64),
+
+    /// Another subscription or subscription item has the same Stripe ID. The
+    /// payload is the Stripe ID.
+    #[error("a row with Stripe ID {0} already exists")]
+    DuplicateStripeId(String),
 
     /// A table or column name is not a safe SQL identifier. The payload names
     /// the rejected value.
@@ -123,10 +146,14 @@ pub enum StoreError {
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// Reads and writes the Cashier columns of billables.
+/// Reads and writes the Cashier columns of billables and the subscription
+/// rows.
 ///
 /// Cashier holds the store as `Arc<dyn Store>`, so the trait is object safe.
 /// It uses [`async_trait`] for that reason.
+///
+/// Timestamps cross the trait as UTC instants. Cashier passes them with whole
+/// seconds, which a `timestamp(0)` column holds without loss.
 ///
 /// Run `cashier::testing::store_conformance` against every implementation.
 /// It needs the `test-support` feature.
@@ -175,6 +202,160 @@ pub trait Store: Send + Sync + fmt::Debug + 'static {
         &self,
         id: &BillableId,
         stripe_id: Option<&str>,
+    ) -> Result<(), StoreError>;
+
+    /// Finds the billable with the given key.
+    ///
+    /// Returns `Ok(None)` when no billable has the key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::KeyTypeMismatch`] when a store that is set up for
+    /// one key type receives another, and [`StoreError::Backend`] when the
+    /// storage backend fails.
+    async fn find_billable(&self, id: &BillableId) -> Result<Option<BillableRecord>, StoreError>;
+
+    /// Sets the `pm_type` and `pm_last_four` columns of a billable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BillableNotFound`] when no billable has the key,
+    /// [`StoreError::KeyTypeMismatch`] when a store that is set up for one key
+    /// type receives another, and [`StoreError::Backend`] when the storage
+    /// backend fails.
+    async fn set_billable_payment_method(
+        &self,
+        id: &BillableId,
+        pm_type: Option<&str>,
+        pm_last_four: Option<&str>,
+    ) -> Result<(), StoreError>;
+
+    /// Sets the `trial_ends_at` column of a billable: the end of its generic
+    /// trial.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BillableNotFound`] when no billable has the key,
+    /// [`StoreError::KeyTypeMismatch`] when a store that is set up for one key
+    /// type receives another, and [`StoreError::Backend`] when the storage
+    /// backend fails.
+    async fn set_billable_trial_ends_at(
+        &self,
+        id: &BillableId,
+        trial_ends_at: Option<DateTime<Utc>>,
+    ) -> Result<(), StoreError>;
+
+    /// Inserts a subscription and its items, as one unit.
+    ///
+    /// The store assigns the primary keys and sets `created_at` and
+    /// `updated_at` of every new row to the current time, with whole seconds.
+    /// It returns the stored subscription with its items in the order given.
+    /// When an insert fails, no row of the subscription stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::DuplicateStripeId`] when a subscription or an
+    /// item with one of the Stripe IDs exists,
+    /// [`StoreError::KeyTypeMismatch`] when a store that is set up for one key
+    /// type receives another, and [`StoreError::Backend`] when the storage
+    /// backend fails.
+    async fn insert_subscription(
+        &self,
+        subscription: &NewSubscription,
+    ) -> Result<SubscriptionRecord, StoreError>;
+
+    /// Writes every column of a subscription row, found by its `id`.
+    ///
+    /// The store writes the values of the record as they are, `updated_at`
+    /// included, and leaves the items unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::SubscriptionNotFound`] when no subscription has
+    /// the `id`, [`StoreError::DuplicateStripeId`] when another subscription
+    /// has the Stripe ID, [`StoreError::KeyTypeMismatch`] when a store that
+    /// is set up for one key type receives another, and
+    /// [`StoreError::Backend`] when the storage backend fails.
+    async fn update_subscription(
+        &self,
+        subscription: &SubscriptionRecord,
+    ) -> Result<(), StoreError>;
+
+    /// Finds the subscription with the given Stripe subscription ID, with its
+    /// items.
+    ///
+    /// Returns `Ok(None)` when no subscription has the ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the storage backend fails.
+    async fn find_subscription_by_stripe_id(
+        &self,
+        stripe_id: &str,
+    ) -> Result<Option<SubscriptionRecord>, StoreError>;
+
+    /// Returns the subscriptions that match `query`, with their items, newest
+    /// first.
+    ///
+    /// [`SubscriptionQuery`] describes the filters and the order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::KeyTypeMismatch`] when a store that is set up for
+    /// one key type receives another billable key, and
+    /// [`StoreError::Backend`] when the storage backend fails.
+    async fn subscriptions(
+        &self,
+        query: &SubscriptionQuery,
+    ) -> Result<Vec<SubscriptionRecord>, StoreError>;
+
+    /// Inserts an item of a subscription, or updates the item of that
+    /// subscription that has the same Stripe ID.
+    ///
+    /// An update writes every column of `item` and sets `updated_at` to the
+    /// current time. An insert also sets `created_at`. Times have whole
+    /// seconds. Returns the stored item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::SubscriptionNotFound`] when no subscription has
+    /// the `subscription_id`, [`StoreError::DuplicateStripeId`] when an item
+    /// of another subscription has the Stripe ID, and
+    /// [`StoreError::Backend`] when the storage backend fails.
+    async fn upsert_subscription_item(
+        &self,
+        subscription_id: i64,
+        item: &NewSubscriptionItem,
+    ) -> Result<SubscriptionItemRecord, StoreError>;
+
+    /// Writes every column of a subscription item row, found by its `id`.
+    ///
+    /// The store writes the values of the record as they are, `updated_at`
+    /// included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::SubscriptionItemNotFound`] when no item has the
+    /// `id`, [`StoreError::DuplicateStripeId`] when another item has the
+    /// Stripe ID, and [`StoreError::Backend`] when the storage backend fails.
+    async fn update_subscription_item(
+        &self,
+        item: &SubscriptionItemRecord,
+    ) -> Result<(), StoreError>;
+
+    /// Deletes the items of a subscription whose Stripe ID is not in
+    /// `keep_stripe_ids`.
+    ///
+    /// An empty `keep_stripe_ids` deletes every item of the subscription.
+    /// Items of other subscriptions stay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the storage backend fails.
+    async fn delete_subscription_items(
+        &self,
+        subscription_id: i64,
+        keep_stripe_ids: &[&str],
     ) -> Result<(), StoreError>;
 }
 

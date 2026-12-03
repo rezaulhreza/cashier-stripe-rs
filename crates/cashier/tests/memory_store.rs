@@ -2,9 +2,13 @@
 //! the suite rejects stores that break a rule.
 
 use cashier::{
-    store::{BillableId, BillableRecord, MemoryStore, Store, StoreError},
+    store::{
+        BillableId, BillableRecord, MemoryStore, NewSubscription, NewSubscriptionItem, Store,
+        StoreError, SubscriptionItemRecord, SubscriptionQuery, SubscriptionRecord,
+    },
     testing::store_conformance,
 };
+use chrono::{DateTime, Utc};
 
 #[tokio::test]
 async fn memory_store_passes_conformance() {
@@ -68,6 +72,86 @@ impl Store for FaultyStore {
             }
             _ => self.inner.set_billable_stripe_id(id, stripe_id).await,
         }
+    }
+
+    async fn find_billable(&self, id: &BillableId) -> Result<Option<BillableRecord>, StoreError> {
+        self.inner.find_billable(id).await
+    }
+
+    async fn set_billable_payment_method(
+        &self,
+        id: &BillableId,
+        pm_type: Option<&str>,
+        pm_last_four: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .set_billable_payment_method(id, pm_type, pm_last_four)
+            .await
+    }
+
+    async fn set_billable_trial_ends_at(
+        &self,
+        id: &BillableId,
+        trial_ends_at: Option<DateTime<Utc>>,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .set_billable_trial_ends_at(id, trial_ends_at)
+            .await
+    }
+
+    async fn insert_subscription(
+        &self,
+        subscription: &NewSubscription,
+    ) -> Result<SubscriptionRecord, StoreError> {
+        self.inner.insert_subscription(subscription).await
+    }
+
+    async fn update_subscription(
+        &self,
+        subscription: &SubscriptionRecord,
+    ) -> Result<(), StoreError> {
+        self.inner.update_subscription(subscription).await
+    }
+
+    async fn find_subscription_by_stripe_id(
+        &self,
+        stripe_id: &str,
+    ) -> Result<Option<SubscriptionRecord>, StoreError> {
+        self.inner.find_subscription_by_stripe_id(stripe_id).await
+    }
+
+    async fn subscriptions(
+        &self,
+        query: &SubscriptionQuery,
+    ) -> Result<Vec<SubscriptionRecord>, StoreError> {
+        self.inner.subscriptions(query).await
+    }
+
+    async fn upsert_subscription_item(
+        &self,
+        subscription_id: i64,
+        item: &NewSubscriptionItem,
+    ) -> Result<SubscriptionItemRecord, StoreError> {
+        self.inner
+            .upsert_subscription_item(subscription_id, item)
+            .await
+    }
+
+    async fn update_subscription_item(
+        &self,
+        item: &SubscriptionItemRecord,
+    ) -> Result<(), StoreError> {
+        self.inner.update_subscription_item(item).await
+    }
+
+    async fn delete_subscription_items(
+        &self,
+        subscription_id: i64,
+        keep_stripe_ids: &[&str],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .delete_subscription_items(subscription_id, keep_stripe_ids)
+            .await
     }
 }
 

@@ -1,78 +1,88 @@
-//! The Postgres queries of the store.
+//! The Postgres backend of the store.
+//!
+//! Postgres binds a UUID billable key natively, so the key column can have
+//! the `uuid` type.
 
-use sqlx::PgPool;
-use sqlx::types::chrono::NaiveDateTime;
+use sqlx::postgres::PgRow;
+use sqlx::{AssertSqlSafe, FromRow, PgPool, Postgres};
 
-use crate::sql::{Dialect, Queries};
-use crate::{Key, RawRecord, backend_error};
-use cashier::store::StoreError;
+use crate::sql::{Dialect, Value};
+use crate::{InsertError, arguments};
 
 pub(crate) const DIALECT: Dialect = Dialect {
     quote: '"',
     numbered_placeholders: true,
     text_type: "text",
+    int_type: Some("bigint"),
+    time_type: None,
+    uuid_as_text: false,
 };
 
-type Row = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<NaiveDateTime>,
-);
-
-pub(crate) async fn find(
+pub(crate) async fn execute(
     pool: &PgPool,
-    queries: &Queries,
-    stripe_id: &str,
-) -> Result<Option<RawRecord>, StoreError> {
-    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(queries.find_by_stripe_id.clone()))
-        .bind(stripe_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(backend_error)?;
-    Ok(row.map(
-        |(key, stripe_id, pm_type, pm_last_four, trial_ends_at)| RawRecord {
-            key,
-            stripe_id,
-            pm_type,
-            pm_last_four,
-            trial_ends_at,
-        },
-    ))
-}
-
-pub(crate) async fn set(
-    pool: &PgPool,
-    queries: &Queries,
-    key: &Key<'_>,
-    stripe_id: Option<&str>,
-) -> Result<u64, StoreError> {
-    let query = sqlx::query(sqlx::AssertSqlSafe(queries.set_stripe_id.clone())).bind(stripe_id);
-    let result = match key {
-        Key::Int(id) => query.bind(*id),
-        Key::Uuid(id) => query.bind(*id),
-        Key::Text(id) => query.bind(*id),
-    }
-    .execute(pool)
-    .await
-    .map_err(backend_error)?;
+    sql: &str,
+    values: &[Value],
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query_with(AssertSqlSafe(sql), arguments::<Postgres>(values)?)
+        .execute(pool)
+        .await?;
     Ok(result.rows_affected())
 }
 
-pub(crate) async fn exists(
+pub(crate) async fn fetch<T>(
     pool: &PgPool,
-    queries: &Queries,
-    key: &Key<'_>,
-) -> Result<bool, StoreError> {
-    let query = sqlx::query(sqlx::AssertSqlSafe(queries.billable_exists.clone()));
-    let row = match key {
-        Key::Int(id) => query.bind(*id),
-        Key::Uuid(id) => query.bind(*id),
-        Key::Text(id) => query.bind(*id),
+    sql: &str,
+    values: &[Value],
+) -> Result<Vec<T>, sqlx::Error>
+where
+    T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+{
+    sqlx::query_as_with(AssertSqlSafe(sql), arguments::<Postgres>(values)?)
+        .fetch_all(pool)
+        .await
+}
+
+/// Inserts one row and returns its `id`.
+pub(crate) async fn insert(pool: &PgPool, sql: &str, values: &[Value]) -> Result<i64, sqlx::Error> {
+    let mut connection = pool.acquire().await?;
+    insert_on(&mut connection, sql, values).await
+}
+
+/// Inserts a subscription and its items in one transaction. Each item gets the
+/// new subscription ID as its first value.
+pub(crate) async fn insert_subscription(
+    pool: &PgPool,
+    subscription: (&str, &[Value]),
+    item_sql: &str,
+    items: &[Vec<Value>],
+) -> Result<(i64, Vec<i64>), InsertError> {
+    let mut transaction = pool.begin().await.map_err(InsertError::other)?;
+    let id = insert_on(&mut transaction, subscription.0, subscription.1)
+        .await
+        .map_err(InsertError::subscription)?;
+    let mut item_ids = Vec::with_capacity(items.len());
+    for (index, values) in items.iter().enumerate() {
+        let values: Vec<Value> = std::iter::once(Value::Int(id))
+            .chain(values.iter().cloned())
+            .collect();
+        let item_id = insert_on(&mut transaction, item_sql, &values)
+            .await
+            .map_err(|error| InsertError::item(index, error))?;
+        item_ids.push(item_id);
     }
-    .fetch_optional(pool)
+    transaction.commit().await.map_err(InsertError::other)?;
+    Ok((id, item_ids))
+}
+
+async fn insert_on(
+    connection: &mut sqlx::PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar_with(
+        AssertSqlSafe(format!("{sql} returning id")),
+        arguments::<Postgres>(values)?,
+    )
+    .fetch_one(connection)
     .await
-    .map_err(backend_error)?;
-    Ok(row.is_some())
 }

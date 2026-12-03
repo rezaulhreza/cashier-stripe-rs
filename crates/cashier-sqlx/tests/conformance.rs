@@ -152,7 +152,7 @@ async fn assert_record_columns(store: &SqlxStore) {
     assert_eq!(record.stripe_id.as_deref(), Some("cus_cols"));
     assert_eq!(record.pm_type.as_deref(), Some("visa"));
     assert_eq!(record.pm_last_four.as_deref(), Some("4242"));
-    assert_eq!(record.trial_ends_at, Some(trial_end()));
+    assert_eq!(record.trial_ends_at, Some(trial_end().and_utc()));
 }
 
 fn unique_name() -> String {
