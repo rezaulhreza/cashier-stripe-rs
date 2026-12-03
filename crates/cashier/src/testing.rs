@@ -477,7 +477,7 @@ async fn items_of<S: Store>(store: &S, stripe_id: &str) -> Vec<SubscriptionItemR
     }
 }
 
-/// Rules 11, 12 and 13.
+/// Rules 11 and 12.
 async fn upserted_items<S: Store>(store: &S) {
     let Some(subscription) = ok(
         store.find_subscription_by_stripe_id("sub_1").await,
@@ -555,6 +555,11 @@ async fn upserted_items<S: Store>(store: &S) {
         "store did not return SubscriptionItemNotFound when updating an unknown item: got {result:?}"
     );
 
+    deleted_items(store, &subscription).await;
+}
+
+/// Rule 13.
+async fn deleted_items<S: Store>(store: &S, subscription: &SubscriptionRecord) {
     let other = ok(
         store
             .insert_subscription(&new_subscription(
