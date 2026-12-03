@@ -1,6 +1,25 @@
 //! Building the paths of Stripe API requests.
 
+use crate::error::{Error, Result};
+
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Checks an ID that names one Stripe object and percent-encodes it for a
+/// request path.
+///
+/// A blank ID would turn the path into a list endpoint, and `.` and `..` are
+/// dot-segments, so they are rejected with [`Error::InvalidId`] before any
+/// request. `kind` names the object in the error, for example
+/// `"subscription"`.
+pub(crate) fn id(kind: &'static str, id: &str) -> Result<String> {
+    if id.trim().is_empty() || id == "." || id == ".." {
+        return Err(Error::InvalidId {
+            kind,
+            id: id.to_owned(),
+        });
+    }
+    Ok(segment(id))
+}
 
 /// Percent-encodes `id` for use as one segment of a request path.
 ///
@@ -24,7 +43,18 @@ pub(crate) fn segment(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::segment;
+    use super::{id, segment};
+
+    #[test]
+    fn id_rejects_blank_and_dot_segment_ids() {
+        for bad in ["", " ", "\t", ".", ".."] {
+            assert!(id("price", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            id("price", "price_1/x").ok().as_deref(),
+            Some("price_1%2Fx")
+        );
+    }
 
     #[test]
     fn stripe_ids_are_unchanged() {

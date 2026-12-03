@@ -70,5 +70,9 @@ required-features = ["test-support"]
 name = "tax_ids"
 required-features = ["test-support"]
 
+[[test]]
+name = "subscription_model"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

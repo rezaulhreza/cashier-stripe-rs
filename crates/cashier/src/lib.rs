@@ -106,8 +106,10 @@ mod error;
 pub mod money;
 mod options;
 mod path;
+mod payment;
 pub mod prelude;
 pub mod store;
+mod subscription;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
@@ -119,8 +121,10 @@ pub use cashier::{Cashier, RequestOptions};
 /// and attributes that the derive reads.
 pub use cashier_macros::Billable;
 pub use config::{CashierConfig, CashierConfigBuilder};
-pub use error::{Error, Result};
+pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
 pub use options::Options;
+pub use payment::Payment;
+pub use subscription::{PaymentBehaviour, ProrationBehaviour, Subscription, SubscriptionItem};
 
 pub use ::stripe;
 /// The `miniserde` crate. The response type `T` of [`Cashier::request`] must

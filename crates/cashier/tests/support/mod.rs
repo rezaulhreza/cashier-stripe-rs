@@ -64,3 +64,140 @@ impl Billable for User {
         self.email.clone()
     }
 }
+
+/// A minimal Stripe payment intent object with the given status.
+pub fn payment_intent_json(id: &str, status: &str) -> String {
+    serde_json::json!({
+        "object": "payment_intent",
+        "id": id,
+        "amount": 1000,
+        "amount_capturable": 0,
+        "amount_received": 0,
+        "capture_method": "automatic",
+        "confirmation_method": "automatic",
+        "created": 1_700_000_000,
+        "currency": "usd",
+        "livemode": false,
+        "metadata": {},
+        "payment_method_types": ["card"],
+        "status": status,
+        "client_secret": format!("{id}_secret_x"),
+    })
+    .to_string()
+}
+
+/// A Stripe price object. `meter` makes it a metered price.
+pub fn price_json(id: &str, product: &str, meter: Option<&str>) -> serde_json::Value {
+    let mut recurring = serde_json::json!({
+        "interval": "month",
+        "interval_count": 1,
+        "usage_type": if meter.is_some() { "metered" } else { "licensed" },
+    });
+    if let Some(meter) = meter {
+        recurring["meter"] = serde_json::json!(meter);
+    }
+    serde_json::json!({
+        "object": "price",
+        "id": id,
+        "active": true,
+        "billing_scheme": "per_unit",
+        "created": 1_700_000_000,
+        "currency": "usd",
+        "livemode": false,
+        "metadata": {},
+        "product": product,
+        "recurring": recurring,
+        "type": "recurring",
+        "unit_amount": 1000,
+    })
+}
+
+/// One item of a Stripe subscription.
+#[derive(Debug, Clone)]
+pub struct StripeItem {
+    pub id: &'static str,
+    pub price: &'static str,
+    pub product: &'static str,
+    pub quantity: Option<u64>,
+    pub meter: Option<&'static str>,
+    pub period_start: i64,
+    pub period_end: i64,
+}
+
+impl StripeItem {
+    /// A licensed item with the given IDs and quantity, in a period from
+    /// 1 700 000 000 to 1 702 592 000.
+    pub fn new(id: &'static str, price: &'static str, quantity: Option<u64>) -> Self {
+        Self {
+            id,
+            price,
+            product: "prod_1",
+            quantity,
+            meter: None,
+            period_start: 1_700_000_000,
+            period_end: 1_702_592_000,
+        }
+    }
+
+    /// The Stripe subscription item object.
+    pub fn json(&self, subscription: &str) -> serde_json::Value {
+        serde_json::json!({
+            "object": "subscription_item",
+            "id": self.id,
+            "created": 1_700_000_000,
+            "current_period_start": self.period_start,
+            "current_period_end": self.period_end,
+            "discounts": [],
+            "metadata": {},
+            "plan": {
+                "object": "plan",
+                "id": self.price,
+                "active": true,
+                "billing_scheme": "per_unit",
+                "created": 1_700_000_000,
+                "currency": "usd",
+                "interval": "month",
+                "interval_count": 1,
+                "livemode": false,
+                "usage_type": if self.meter.is_some() { "metered" } else { "licensed" },
+            },
+            "price": price_json(self.price, self.product, self.meter),
+            "quantity": self.quantity,
+            "subscription": subscription,
+        })
+    }
+}
+
+/// A Stripe subscription object with the given status and items.
+pub fn subscription_value(id: &str, status: &str, items: &[StripeItem]) -> serde_json::Value {
+    serde_json::json!({
+        "object": "subscription",
+        "id": id,
+        "automatic_tax": { "enabled": false },
+        "billing_cycle_anchor": 1_700_000_000,
+        "billing_mode": { "type": "classic" },
+        "billing_schedules": [],
+        "cancel_at_period_end": false,
+        "collection_method": "charge_automatically",
+        "created": 1_700_000_000,
+        "currency": "usd",
+        "customer": "cus_123",
+        "discounts": [],
+        "invoice_settings": { "issuer": { "type": "self" } },
+        "items": {
+            "object": "list",
+            "data": items.iter().map(|item| item.json(id)).collect::<Vec<_>>(),
+            "has_more": false,
+            "url": "/v1/subscription_items",
+        },
+        "livemode": false,
+        "metadata": {},
+        "start_date": 1_700_000_000,
+        "status": status,
+    })
+}
+
+/// [`subscription_value`] as a response body.
+pub fn subscription_json(id: &str, status: &str, items: &[StripeItem]) -> String {
+    subscription_value(id, status, items).to_string()
+}

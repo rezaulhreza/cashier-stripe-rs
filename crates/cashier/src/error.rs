@@ -1,5 +1,11 @@
 //! Error type shared by every fallible `cashier` function.
 
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+
+use crate::payment::Payment;
+
 /// The error returned by `cashier` functions.
 ///
 /// The enum is `#[non_exhaustive]`: later releases add variants, so match
@@ -52,6 +58,59 @@ pub enum Error {
     #[error("tax ID must not be blank, \".\" or \"..\", got {0:?}")]
     InvalidTaxId(String),
 
+    /// An ID from the caller or the store is blank, `.` or `..`, so it cannot
+    /// name one Stripe object in a request path. Nothing was sent.
+    #[error("{kind} ID must not be blank, \".\" or \"..\", got {id:?}")]
+    InvalidId {
+        /// What the ID names, for example `"subscription"` or `"price"`.
+        kind: &'static str,
+        /// The rejected ID.
+        id: String,
+    },
+
+    /// A payment of a subscription is not complete. The subscription is
+    /// stored with its new state. Show the customer what `kind` asks for, for
+    /// example a 3D Secure step for [`IncompletePaymentKind::PaymentActionRequired`].
+    #[error("payment {} is incomplete: {kind}", payment.id())]
+    IncompletePayment {
+        /// Why the payment is incomplete.
+        kind: IncompletePaymentKind,
+        /// The payment, with the Stripe payment intent.
+        payment: Box<Payment>,
+    },
+
+    /// A subscription cannot be changed in the way the call asks. Nothing was
+    /// sent to Stripe.
+    #[error("subscription {subscription} cannot be updated: {reason}")]
+    SubscriptionUpdateFailure {
+        /// The Stripe subscription ID.
+        subscription: String,
+        /// Why the change is not possible.
+        reason: SubscriptionUpdateFailureReason,
+    },
+
+    /// The subscription has no item with the given Stripe price ID.
+    #[error("subscription has no item with price {0}")]
+    SubscriptionItemNotFound(String),
+
+    /// The call needs a price because the subscription has several prices,
+    /// or the subscription builder has several prices.
+    #[error("a price is required because the subscription has several prices")]
+    PriceRequired,
+
+    /// The call needs at least one price and got none.
+    #[error("at least one price is required")]
+    NoPrices,
+
+    /// A new trial end is not in the future.
+    #[error("trial end {0} is not in the future")]
+    TrialEndInPast(DateTime<Utc>),
+
+    /// The subscription is not on its grace period, so it cannot be resumed.
+    /// The payload is the Stripe subscription ID.
+    #[error("subscription {0} cannot be resumed because it is not on its grace period")]
+    NotOnGracePeriod(String),
+
     /// The store failed. The payload says why.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),
@@ -66,6 +125,58 @@ pub enum Error {
     /// The source says why: the key is empty or longer than 255 characters.
     #[error("invalid idempotency key")]
     InvalidIdempotencyKey(#[from] stripe::IdempotentKeyError),
+}
+
+/// Why a payment is incomplete.
+///
+/// The enum is `#[non_exhaustive]`: later releases can add kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IncompletePaymentKind {
+    /// The payment method failed. The payment intent has the status
+    /// `requires_payment_method`.
+    PaymentFailure,
+    /// The customer must take an extra step, such as 3D Secure. The payment
+    /// intent has the status `requires_action`.
+    PaymentActionRequired,
+    /// The payment must be confirmed. The payment intent has the status
+    /// `requires_confirmation`.
+    RequiresConfirmation,
+}
+
+impl fmt::Display for IncompletePaymentKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PaymentFailure => "the payment method failed",
+            Self::PaymentActionRequired => "the customer must take an extra step",
+            Self::RequiresConfirmation => "the payment must be confirmed",
+        })
+    }
+}
+
+/// Why a subscription cannot be changed.
+///
+/// The enum is `#[non_exhaustive]`: later releases can add reasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubscriptionUpdateFailureReason {
+    /// The payment of the subscription is incomplete. Complete it first.
+    Incomplete,
+    /// The price is already on the subscription. The payload is the price ID.
+    DuplicatePrice(String),
+    /// The price is the last one of the subscription. Cancel the subscription
+    /// instead.
+    CannotDeleteLastItem,
+}
+
+impl fmt::Display for SubscriptionUpdateFailureReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Incomplete => f.write_str("its payment is incomplete"),
+            Self::DuplicatePrice(price) => write!(f, "price {price} is already on it"),
+            Self::CannotDeleteLastItem => f.write_str("its last price cannot be removed"),
+        }
+    }
 }
 
 /// A `Result` that uses [`Error`] as the default error type.
@@ -103,6 +214,30 @@ mod tests {
         assert_eq!(
             Error::MissingConfig("STRIPE_SECRET").to_string(),
             "missing required configuration: STRIPE_SECRET"
+        );
+    }
+
+    #[test]
+    fn subscription_messages_name_the_subscription_and_the_reason() {
+        let e = Error::SubscriptionUpdateFailure {
+            subscription: "sub_1".to_owned(),
+            reason: SubscriptionUpdateFailureReason::DuplicatePrice("price_1".to_owned()),
+        };
+        assert_eq!(
+            e.to_string(),
+            "subscription sub_1 cannot be updated: price price_1 is already on it"
+        );
+        let e = Error::InvalidId {
+            kind: "subscription",
+            id: "..".to_owned(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "subscription ID must not be blank, \".\" or \"..\", got \"..\""
+        );
+        assert_eq!(
+            Error::NotOnGracePeriod("sub_1".to_owned()).to_string(),
+            "subscription sub_1 cannot be resumed because it is not on its grace period"
         );
     }
 }

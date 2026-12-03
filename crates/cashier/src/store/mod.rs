@@ -16,6 +16,9 @@ use chrono::{DateTime, Utc};
 
 pub use memory::MemoryStore;
 pub use query::{SubscriptionQuery, SubscriptionScope};
+pub(crate) use query::{
+    active, canceled, ended, has_expired_trial, on_grace_period, on_trial, recurring,
+};
 pub use records::{
     NewSubscription, NewSubscriptionItem, SubscriptionItemRecord, SubscriptionRecord,
 };
