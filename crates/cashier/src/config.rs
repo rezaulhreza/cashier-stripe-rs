@@ -1,15 +1,23 @@
 //! Cashier configuration: settings and feature toggles.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::events::CashierEvents;
+use crate::webhook::{HandlerFuture, HandlerResult, WebhookHandler};
 
 type CurrencyFormatter = Arc<dyn Fn(i64, &str, &str) -> String + Send + Sync>;
 
 const DEFAULT_PATH: &str = "stripe";
 const DEFAULT_CURRENCY: &str = "usd";
 const DEFAULT_CURRENCY_LOCALE: &str = "en";
+const DEFAULT_WEBHOOK_TOLERANCE: Duration = Duration::from_secs(300);
 
 /// Configuration for Cashier.
 ///
@@ -38,6 +46,10 @@ pub struct CashierConfig {
     billing_portal_return_url: Option<String>,
     api_base: Option<String>,
     format_currency_using: Option<CurrencyFormatter>,
+    webhook_secret: Option<String>,
+    webhook_tolerance: Duration,
+    events: Option<Arc<dyn CashierEvents>>,
+    webhook_handlers: BTreeMap<String, WebhookHandler>,
 }
 
 impl CashierConfig {
@@ -56,6 +68,10 @@ impl CashierConfig {
                 billing_portal_return_url: None,
                 api_base: None,
                 format_currency_using: None,
+                webhook_secret: None,
+                webhook_tolerance: DEFAULT_WEBHOOK_TOLERANCE,
+                events: None,
+                webhook_handlers: BTreeMap::new(),
             },
         }
     }
@@ -75,14 +91,18 @@ impl CashierConfig {
     /// Reads the configuration through a lookup function.
     ///
     /// The lookup maps a variable name to its value. The names are
-    /// `STRIPE_SECRET` (required), `STRIPE_KEY`, `CASHIER_PATH`,
+    /// `STRIPE_SECRET` (required), `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET`,
+    /// `STRIPE_WEBHOOK_TOLERANCE` (whole seconds), `CASHIER_PATH`,
     /// `CASHIER_CURRENCY` and `CASHIER_CURRENCY_LOCALE`. A variable that the
-    /// lookup does not return keeps its default value.
+    /// lookup does not return keeps its default value. A blank
+    /// `STRIPE_WEBHOOK_SECRET` counts as not set.
     ///
     /// # Errors
     ///
     /// Returns [`Error::MissingConfig`] when the lookup has no `STRIPE_SECRET`,
-    /// or the value is empty or only whitespace.
+    /// or the value is empty or only whitespace, and
+    /// [`Error::InvalidConfig`] when `STRIPE_WEBHOOK_TOLERANCE` is not a
+    /// whole number of seconds.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let secret = lookup("STRIPE_SECRET")
             .filter(|secret| !secret.trim().is_empty())
@@ -90,6 +110,19 @@ impl CashierConfig {
         let mut builder = Self::builder(secret);
         if let Some(key) = lookup("STRIPE_KEY") {
             builder = builder.key(key);
+        }
+        if let Some(secret) = lookup("STRIPE_WEBHOOK_SECRET").filter(|s| !s.trim().is_empty()) {
+            builder = builder.webhook_secret(secret);
+        }
+        if let Some(tolerance) = lookup("STRIPE_WEBHOOK_TOLERANCE") {
+            let seconds = tolerance
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| Error::InvalidConfig {
+                    name: "STRIPE_WEBHOOK_TOLERANCE",
+                    value: tolerance.clone(),
+                })?;
+            builder = builder.webhook_tolerance(Duration::from_secs(seconds));
         }
         if let Some(path) = lookup("CASHIER_PATH") {
             builder = builder.path(path);
@@ -167,6 +200,30 @@ impl CashierConfig {
         self.api_base.as_deref()
     }
 
+    /// The secret that signs the webhook requests of the Stripe endpoint,
+    /// `whsec_...`, if set. Webhook requests are refused without it.
+    #[must_use]
+    pub fn webhook_secret(&self) -> Option<&str> {
+        self.webhook_secret.as_deref()
+    }
+
+    /// How far the timestamp of a webhook signature may be from the current
+    /// time. The default is 300 seconds. Zero turns the time check off.
+    #[must_use]
+    pub fn webhook_tolerance(&self) -> Duration {
+        self.webhook_tolerance
+    }
+
+    /// The listener from [`CashierConfigBuilder::events`].
+    pub(crate) fn events(&self) -> Option<&dyn CashierEvents> {
+        self.events.as_deref()
+    }
+
+    /// The handler that the application registered for an event type.
+    pub(crate) fn webhook_handler(&self, event_type: &str) -> Option<&WebhookHandler> {
+        self.webhook_handlers.get(event_type)
+    }
+
     /// Formats an amount with the function from
     /// [`CashierConfigBuilder::format_currency_using`], or returns `None` when
     /// no such function is set.
@@ -207,6 +264,16 @@ impl fmt::Debug for CashierConfig {
             .field(
                 "format_currency_using",
                 &self.format_currency_using.as_ref().map(|_| Elided),
+            )
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "whsec_***"),
+            )
+            .field("webhook_tolerance", &self.webhook_tolerance)
+            .field("events", &self.events.as_ref().map(|_| Elided))
+            .field(
+                "webhook_handlers",
+                &self.webhook_handlers.keys().collect::<Vec<_>>(),
             )
             .finish()
     }
@@ -284,6 +351,59 @@ impl CashierConfigBuilder {
         formatter: impl Fn(i64, &str, &str) -> String + Send + Sync + 'static,
     ) -> Self {
         self.config.format_currency_using = Some(Arc::new(formatter));
+        self
+    }
+
+    /// Sets the secret that signs the webhook requests of the Stripe
+    /// endpoint. The Stripe dashboard shows it, and `stripe listen` prints it
+    /// for local work.
+    pub fn webhook_secret(mut self, secret: impl Into<String>) -> Self {
+        self.config.webhook_secret = Some(secret.into());
+        self
+    }
+
+    /// Sets how far the timestamp of a webhook signature may be from the
+    /// current time. Zero turns the time check off.
+    pub fn webhook_tolerance(mut self, tolerance: Duration) -> Self {
+        self.config.webhook_tolerance = tolerance;
+        self
+    }
+
+    /// Sets the listener for the events that Cashier fires.
+    pub fn events(mut self, listener: impl CashierEvents) -> Self {
+        self.config.events = Some(Arc::new(listener));
+        self
+    }
+
+    /// Registers a handler for one Stripe event type, for example
+    /// `"charge.succeeded"`.
+    ///
+    /// The handler receives the whole Stripe event. A handler for an event
+    /// type that Cashier handles itself replaces the built-in handler. A
+    /// second handler for the same type replaces the first. When the handler
+    /// returns an error, the webhook responds with status 500 and Stripe
+    /// sends the event again later.
+    ///
+    /// ```
+    /// use cashier::CashierConfig;
+    ///
+    /// let config = CashierConfig::builder("sk_test_123")
+    ///     .webhook_handler("charge.succeeded", |event: serde_json::Value| async move {
+    ///         println!("charge {}", event["data"]["object"]["id"]);
+    ///         Ok(())
+    ///     })
+    ///     .build();
+    /// ```
+    pub fn webhook_handler<F, Fut>(mut self, event_type: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HandlerResult> + Send + 'static,
+    {
+        let handler: WebhookHandler =
+            Arc::new(move |event: Value| -> HandlerFuture { Box::pin(handler(event)) });
+        self.config
+            .webhook_handlers
+            .insert(event_type.into(), handler);
         self
     }
 

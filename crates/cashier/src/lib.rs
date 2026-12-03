@@ -136,6 +136,7 @@ mod billable;
 mod cashier;
 mod config;
 mod error;
+mod events;
 pub mod money;
 mod options;
 mod path;
@@ -146,6 +147,7 @@ mod subscription;
 #[cfg(feature = "test-support")]
 pub mod testing;
 mod time;
+pub mod webhook;
 
 pub use billable::{
     Address, Billable, ManagesCustomer, ManagesPaymentMethods, ManagesSubscriptions,
@@ -158,6 +160,7 @@ pub use cashier::{Cashier, RequestOptions};
 pub use cashier_macros::Billable;
 pub use config::{CashierConfig, CashierConfigBuilder};
 pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
+pub use events::CashierEvents;
 pub use options::Options;
 pub use payment::Payment;
 pub use subscription::{
@@ -166,6 +169,9 @@ pub use subscription::{
 };
 
 pub use ::stripe;
+/// The attribute macro for implementing [`CashierEvents`] and
+/// [`Store`](store::Store), from the `async-trait` crate.
+pub use async_trait::async_trait;
 /// The `miniserde` crate. The response type `T` of [`Cashier::request`] must
 /// implement `miniserde::Deserialize`.
 pub use miniserde;

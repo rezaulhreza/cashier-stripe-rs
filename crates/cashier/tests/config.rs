@@ -7,6 +7,7 @@
 )]
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use cashier::{CashierConfig, Error};
 
@@ -118,4 +119,75 @@ fn debug_output_hides_the_secret() {
     assert!(!out.contains("supersecret"), "{out}");
     assert!(out.contains("sk_***"), "{out}");
     assert!(out.contains("format_currency_using: Some(..)"), "{out}");
+}
+
+#[test]
+fn webhook_settings_default_to_no_secret_and_300_seconds() {
+    let c = CashierConfig::builder("sk").build();
+    assert_eq!(c.webhook_secret(), None);
+    assert_eq!(c.webhook_tolerance(), Duration::from_secs(300));
+}
+
+#[test]
+fn builder_sets_the_webhook_secret_and_tolerance() {
+    let c = CashierConfig::builder("sk")
+        .webhook_secret("whsec_1")
+        .webhook_tolerance(Duration::from_secs(60))
+        .build();
+    assert_eq!(c.webhook_secret(), Some("whsec_1"));
+    assert_eq!(c.webhook_tolerance(), Duration::from_secs(60));
+}
+
+#[test]
+fn from_lookup_reads_the_webhook_names() {
+    let c = CashierConfig::from_lookup(lookup(&[
+        ("STRIPE_SECRET", "sk_test_9"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_9"),
+        ("STRIPE_WEBHOOK_TOLERANCE", "600"),
+    ]))
+    .unwrap();
+    assert_eq!(c.webhook_secret(), Some("whsec_9"));
+    assert_eq!(c.webhook_tolerance(), Duration::from_secs(600));
+}
+
+#[test]
+fn from_lookup_treats_a_blank_webhook_secret_as_unset() {
+    let c = CashierConfig::from_lookup(lookup(&[
+        ("STRIPE_SECRET", "sk_test_9"),
+        ("STRIPE_WEBHOOK_SECRET", "  "),
+    ]))
+    .unwrap();
+    assert_eq!(c.webhook_secret(), None);
+}
+
+#[test]
+fn from_lookup_rejects_a_tolerance_that_is_not_whole_seconds() {
+    for value in ["soon", "-5", "1.5"] {
+        let err = CashierConfig::from_lookup(lookup(&[
+            ("STRIPE_SECRET", "sk_test_9"),
+            ("STRIPE_WEBHOOK_TOLERANCE", value),
+        ]))
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidConfig { name: "STRIPE_WEBHOOK_TOLERANCE", value: v } if v == value),
+            "{value:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn debug_output_hides_the_webhook_secret_and_lists_handlers() {
+    let c = CashierConfig::builder("sk")
+        .webhook_secret("whsec_supersecret")
+        .webhook_handler("charge.succeeded", |_event: serde_json::Value| async {
+            Ok(())
+        })
+        .build();
+    let out = format!("{c:?}");
+    assert!(!out.contains("supersecret"), "{out}");
+    assert!(out.contains("whsec_***"), "{out}");
+    assert!(
+        out.contains("webhook_handlers: [\"charge.succeeded\"]"),
+        "{out}"
+    );
 }

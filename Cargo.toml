@@ -29,6 +29,9 @@ async-stripe-types = "=1.0.0-rc.10"
 httpmock = "0.9"
 dotenvy = "0.15"
 trybuild = "1"
+hmac = "0.13"
+sha2 = "0.11"
+hex = "0.4"
 sqlx = { version = "0.9.1", default-features = false }
 
 [workspace.lints.rust]

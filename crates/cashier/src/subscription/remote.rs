@@ -211,9 +211,24 @@ pub(crate) struct LatestInvoice {
     latest_invoice: Option<InvoicePayments>,
 }
 
+/// The payments of an invoice fetched with `expand[]=payments`. Only this
+/// path is decoded.
 #[derive(miniserde::Deserialize)]
-struct InvoicePayments {
+pub(crate) struct InvoicePayments {
     payments: Option<InvoicePaymentList>,
+}
+
+impl InvoicePayments {
+    /// The payment intent of the last payment of the invoice.
+    pub(crate) fn payment_intent(&self) -> Option<&str> {
+        self.payments
+            .as_ref()?
+            .data
+            .last()?
+            .payment
+            .payment_intent
+            .as_deref()
+    }
 }
 
 #[derive(miniserde::Deserialize)]
@@ -234,14 +249,6 @@ struct AssociatedPayment {
 impl LatestInvoice {
     /// The payment intent of the last payment of the latest invoice.
     pub(crate) fn payment_intent(&self) -> Option<&str> {
-        self.latest_invoice
-            .as_ref()?
-            .payments
-            .as_ref()?
-            .data
-            .last()?
-            .payment
-            .payment_intent
-            .as_deref()
+        self.latest_invoice.as_ref()?.payment_intent()
     }
 }

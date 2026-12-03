@@ -18,6 +18,17 @@ pub enum Error {
     #[error("missing required configuration: {0}")]
     MissingConfig(&'static str),
 
+    /// A configuration value cannot be read. The payload names the value and
+    /// holds what was given.
+    #[error("invalid configuration value for {name}: {value:?}")]
+    InvalidConfig {
+        /// The name of the value, for example the environment variable
+        /// `STRIPE_WEBHOOK_TOLERANCE`.
+        name: &'static str,
+        /// The value that was given.
+        value: String,
+    },
+
     /// `Cashier` was used before it was set up.
     #[error("Cashier is not initialised")]
     NotInitialised,
@@ -121,6 +132,21 @@ pub enum Error {
     #[error(transparent)]
     Stripe(#[from] stripe::StripeError),
 
+    /// The signature of a webhook request is missing or does not match. The
+    /// payload says which check failed.
+    #[error(transparent)]
+    WebhookSignature(#[from] crate::webhook::WebhookSignatureError),
+
+    /// A webhook request body is not a Stripe event, or the event object
+    /// lacks a field that its handler needs. The payload says what is wrong.
+    #[error("invalid webhook payload: {0}")]
+    InvalidWebhookPayload(String),
+
+    /// A webhook handler that the application registered failed. The source
+    /// is the error the handler returned.
+    #[error("webhook handler failed")]
+    WebhookHandler(#[source] Box<dyn std::error::Error + Send + Sync>),
+
     /// A request option holds an idempotency key that Stripe would reject.
     /// The source says why: the key is empty or longer than 255 characters.
     #[error("invalid idempotency key")]
@@ -214,6 +240,14 @@ mod tests {
         assert_eq!(
             Error::MissingConfig("STRIPE_SECRET").to_string(),
             "missing required configuration: STRIPE_SECRET"
+        );
+        assert_eq!(
+            Error::InvalidConfig {
+                name: "STRIPE_WEBHOOK_TOLERANCE",
+                value: "soon".to_owned()
+            }
+            .to_string(),
+            "invalid configuration value for STRIPE_WEBHOOK_TOLERANCE: \"soon\""
         );
     }
 

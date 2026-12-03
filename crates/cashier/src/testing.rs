@@ -2,6 +2,7 @@
 //!
 //! [`store_conformance`] checks a [`Store`] implementation. [`fake_cashier`]
 //! creates a [`Cashier`] that talks to a mock Stripe server.
+//! [`sign_webhook`] signs a webhook body for a test request.
 //!
 //! Available with the `test-support` feature.
 // The suite reports a broken rule by panicking, as an assertion does.
@@ -11,6 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use hmac::Mac;
 use stripe_shared::SubscriptionStatus;
 
 use crate::store::{
@@ -45,6 +47,27 @@ pub fn fake_cashier(api_base: &str, store: impl Store) -> Arc<Cashier> {
         .api_base(api_base)
         .build();
     Arc::new(Cashier::new(config, store).expect("api_base must be a valid URL"))
+}
+
+/// Returns a `Stripe-Signature` header value that signs `payload` with
+/// `secret` at `timestamp`, in Unix seconds.
+///
+/// Use it to send a test request to a webhook route. Pass the current time,
+/// or a time inside the configured tolerance.
+///
+/// ```
+/// use cashier::testing::sign_webhook;
+///
+/// let body = br#"{"type":"customer.updated"}"#;
+/// let header = sign_webhook(body, "whsec_test", chrono::Utc::now().timestamp());
+/// assert!(header.starts_with("t="));
+/// ```
+#[must_use]
+pub fn sign_webhook(payload: &[u8], secret: &str, timestamp: i64) -> String {
+    let signature = crate::webhook::signer(secret, timestamp, payload)
+        .map(|mac| hex::encode(mac.finalize().into_bytes()))
+        .unwrap_or_default();
+    format!("t={timestamp},v1={signature}")
 }
 
 /// Checks that a [`Store`] follows the rules Cashier relies on.
@@ -610,7 +633,10 @@ async fn deleted_subscription<S: Store>(store: &S, billable: &BillableId) {
         "sub_deleted",
         vec![new_item("si_deleted", "price_1", Some(1))],
     );
-    let doomed = ok(store.insert_subscription(&new).await, "insert a subscription");
+    let doomed = ok(
+        store.insert_subscription(&new).await,
+        "insert a subscription",
+    );
     let before = ok(
         store
             .subscriptions(&SubscriptionQuery::new().billable(billable.clone()))

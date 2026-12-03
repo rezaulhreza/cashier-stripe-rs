@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 
 pub use customer::ManagesCustomer;
 pub use payment_methods::ManagesPaymentMethods;
+pub(crate) use payment_methods::sync_default_payment_method;
 pub use subscriptions::ManagesSubscriptions;
 
 use crate::store::BillableId;
