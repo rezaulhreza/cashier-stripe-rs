@@ -2,6 +2,7 @@
 
 mod customer;
 mod payment_methods;
+mod subscriptions;
 mod tax_ids;
 
 use std::collections::{BTreeMap, HashMap};
@@ -10,6 +11,7 @@ use chrono::{DateTime, Utc};
 
 pub use customer::ManagesCustomer;
 pub use payment_methods::ManagesPaymentMethods;
+pub use subscriptions::ManagesSubscriptions;
 
 use crate::store::BillableId;
 

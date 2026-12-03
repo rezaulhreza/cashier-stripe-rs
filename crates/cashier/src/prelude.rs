@@ -6,7 +6,7 @@
 
 pub use crate::store::BillableId;
 pub use crate::{
-    Address, Billable, Cashier, CashierConfig, ManagesCustomer, ManagesPaymentMethods, Options,
-    Payment, Result, Subscription, SubscriptionItem, opts,
+    Address, Billable, Cashier, CashierConfig, ManagesCustomer, ManagesPaymentMethods,
+    ManagesSubscriptions, Options, Payment, Result, Subscription, SubscriptionItem, opts,
 };
 pub use stripe_shared::{Customer, PaymentMethod, TaxId};

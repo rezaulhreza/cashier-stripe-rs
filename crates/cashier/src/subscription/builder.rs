@@ -84,10 +84,10 @@ enum Mistake {
 ///
 /// ```no_run
 /// use cashier::prelude::*;
-/// use cashier::SubscriptionBuilder;
 ///
 /// # async fn run(user: &mut impl Billable) -> Result<()> {
-/// let subscription = SubscriptionBuilder::new(user, "default", "price_monthly")
+/// let subscription = user
+///     .new_subscription("default", "price_monthly")
 ///     .trial_days(14)
 ///     .create(Some("pm_card_visa"))
 ///     .await?;

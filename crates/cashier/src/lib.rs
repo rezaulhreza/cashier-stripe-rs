@@ -114,7 +114,9 @@ mod subscription;
 pub mod testing;
 mod time;
 
-pub use billable::{Address, Billable, ManagesCustomer, ManagesPaymentMethods};
+pub use billable::{
+    Address, Billable, ManagesCustomer, ManagesPaymentMethods, ManagesSubscriptions,
+};
 pub use cashier::{Cashier, RequestOptions};
 /// Derives [`Billable`](trait@Billable) from the field names of a struct.
 ///
