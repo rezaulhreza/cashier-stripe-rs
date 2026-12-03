@@ -6,6 +6,7 @@ use super::Subscription;
 use super::remote;
 use crate::cashier::Cashier;
 use crate::error::Result;
+use crate::options::Options;
 use crate::store::SubscriptionItemRecord;
 use crate::time::now;
 
@@ -181,5 +182,80 @@ impl SubscriptionItem {
         parent.write(&cashier).await?;
         *subscription = parent;
         Box::pin(subscription.handle_payment_failure(&cashier, None)).await
+    }
+}
+
+impl SubscriptionItem {
+    /// Replaces the price of the item.
+    ///
+    /// Fetches the price (and its billing meter when it has one), then sends
+    /// `POST /subscription_items/{id}` with the price, the current quantity
+    /// when it is set, the behaviours of the subscription, and `options`.
+    /// Stores the item, and on a subscription with one price also the new
+    /// price and quantity, then the status that Stripe reports.
+    ///
+    /// # Errors
+    ///
+    /// See the errors of the change methods.
+    pub async fn swap(
+        &mut self,
+        subscription: &mut Subscription,
+        price: &str,
+        options: Options,
+    ) -> Result<()> {
+        subscription.guard_against_incomplete()?;
+        let cashier = Cashier::current()?;
+        let stripe_price = remote::price(&cashier, price).await?;
+        let (meter_id, meter_event_name) = remote::meter_of(&cashier, &stripe_price).await?;
+
+        let mut payload = subscription.behaviour_options();
+        payload.insert("price", price);
+        if let Some(quantity) = self.quantity {
+            payload.insert("quantity", quantity);
+        }
+        let payload = options.merged_over(payload);
+        let stripe_item = remote::update_item(&cashier, &self.stripe_id, &payload).await?;
+
+        let mut next = self.clone();
+        next.stripe_product = stripe_item.price.product.id().to_string();
+        next.stripe_price = stripe_item.price.id.to_string();
+        next.meter_id = meter_id;
+        next.quantity = stripe_item.quantity;
+        next.meter_event_name = meter_event_name;
+        next.updated_at = Some(now());
+        cashier
+            .store()
+            .update_subscription_item(&next.to_record())
+            .await?;
+        *self = next;
+
+        let stripe = remote::retrieve(&cashier, &subscription.stripe_id, &[]).await?;
+        let mut parent = subscription.clone();
+        if parent.has_single_price() {
+            parent.stripe_price = Some(self.stripe_price.clone());
+            parent.quantity = stripe_item.quantity;
+        }
+        parent.stripe_status = stripe.status.clone();
+        parent.replace_item(self);
+        parent.write(&cashier).await?;
+        *subscription = parent;
+        Box::pin(subscription.handle_payment_failure(&cashier, None)).await
+    }
+
+    /// Replaces the price like [`swap`](SubscriptionItem::swap) and invoices
+    /// the change at once. The subscription keeps
+    /// [`ProrationBehaviour::AlwaysInvoice`](crate::ProrationBehaviour::AlwaysInvoice).
+    ///
+    /// # Errors
+    ///
+    /// See the errors of the change methods.
+    pub async fn swap_and_invoice(
+        &mut self,
+        subscription: &mut Subscription,
+        price: &str,
+        options: Options,
+    ) -> Result<()> {
+        subscription.always_invoice();
+        self.swap(subscription, price, options).await
     }
 }

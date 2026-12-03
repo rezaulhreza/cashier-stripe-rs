@@ -2,7 +2,10 @@
 
 use stripe::StripeError;
 use stripe_client_core::StripeMethod;
-use stripe_shared::{ApiErrorsType, SubscriptionItem as StripeItem};
+use stripe_shared::{
+    ApiErrorsType, RecurringUsageType, SubscriptionItem as StripeItem,
+    SubscriptionsResourceBillingModeType,
+};
 
 use crate::cashier::Cashier;
 use crate::error::{Error, Result};
@@ -71,6 +74,35 @@ pub(crate) async fn update_item(
     Ok(Box::new(
         Box::pin(cashier.request(StripeMethod::Post, &path, options)).await?,
     ))
+}
+
+/// Fetches a Stripe subscription item.
+pub(crate) async fn retrieve_item(cashier: &Cashier, stripe_id: &str) -> Result<Box<StripeItem>> {
+    let path = item_path(stripe_id)?;
+    Ok(Box::new(
+        Box::pin(cashier.request(StripeMethod::Get, &path, &Options::new())).await?,
+    ))
+}
+
+/// Fetches a Stripe price.
+pub(crate) async fn price(cashier: &Cashier, price: &str) -> Result<Box<stripe_shared::Price>> {
+    let path = format!("/prices/{}", path::id("price", price)?);
+    Ok(Box::new(
+        Box::pin(cashier.request(StripeMethod::Get, &path, &Options::new())).await?,
+    ))
+}
+
+/// Whether a price is metered.
+pub(crate) fn is_metered(price: &stripe_shared::Price) -> bool {
+    price
+        .recurring
+        .as_ref()
+        .is_some_and(|recurring| recurring.usage_type == RecurringUsageType::Metered)
+}
+
+/// Whether a Stripe subscription uses flexible billing.
+pub(crate) fn is_flexible(subscription: &stripe_shared::Subscription) -> bool {
+    subscription.billing_mode.type_ == SubscriptionsResourceBillingModeType::Flexible
 }
 
 /// The part of a Stripe billing meter that Cashier stores.
