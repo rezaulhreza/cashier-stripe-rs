@@ -27,6 +27,11 @@ enum Fault {
     OverwritesFirstBillable,
     AcceptsUnknownBillable,
     WrongNotFoundId,
+    /// The active scope keeps `past_due` subscriptions even when the query
+    /// deactivates them.
+    ActiveKeepsPastDue,
+    /// Updating a subscription leaves `updated_at` as it was.
+    KeepsUpdatedAt,
 }
 
 #[derive(Debug)]
@@ -110,6 +115,16 @@ impl Store for FaultyStore {
         &self,
         subscription: &SubscriptionRecord,
     ) -> Result<(), StoreError> {
+        if matches!(self.fault, Fault::KeepsUpdatedAt)
+            && let Some(stored) = self
+                .inner
+                .find_subscription_by_stripe_id(&subscription.stripe_id)
+                .await?
+        {
+            let mut kept = subscription.clone();
+            kept.updated_at = stored.updated_at;
+            return self.inner.update_subscription(&kept).await;
+        }
         self.inner.update_subscription(subscription).await
     }
 
@@ -124,6 +139,10 @@ impl Store for FaultyStore {
         &self,
         query: &SubscriptionQuery,
     ) -> Result<Vec<SubscriptionRecord>, StoreError> {
+        if matches!(self.fault, Fault::ActiveKeepsPastDue) {
+            let query = query.clone().deactivate_past_due(false);
+            return self.inner.subscriptions(&query).await;
+        }
         self.inner.subscriptions(query).await
     }
 
@@ -190,4 +209,16 @@ async fn conformance_rejects_a_store_that_accepts_an_unknown_billable() {
 #[should_panic(expected = "unknown billable")]
 async fn conformance_rejects_a_not_found_error_with_the_wrong_id() {
     run_with_fault(Fault::WrongNotFoundId).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "wrong subscriptions for scopes [Active]")]
+async fn conformance_rejects_a_store_whose_active_scope_keeps_past_due() {
+    run_with_fault(Fault::ActiveKeepsPastDue).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "did not write every column of an updated subscription")]
+async fn conformance_rejects_a_store_that_keeps_updated_at() {
+    run_with_fault(Fault::KeepsUpdatedAt).await;
 }
