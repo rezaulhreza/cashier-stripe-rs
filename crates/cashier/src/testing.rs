@@ -97,6 +97,9 @@ pub fn fake_cashier(api_base: &str, store: impl Store) -> Arc<Cashier> {
 ///     trial and an end date each absent, past, now or future, and both
 ///     settings of the two deactivate flags. Two scopes together return the
 ///     subscriptions in both.
+/// 16. Deleting a subscription removes it and its items, so its Stripe IDs
+///     can be inserted again, and leaves other subscriptions alone. Deleting
+///     an unknown subscription succeeds and changes nothing.
 ///
 /// The suite uses times with whole seconds, which a `timestamp(0)` column
 /// holds without loss.
@@ -193,6 +196,7 @@ pub async fn store_conformance<S: Store>(store: &S, insert_billable: impl AsyncF
     upserted_items(store).await;
     listing_order(store, &first).await;
     scopes(store, &second).await;
+    deleted_subscription(store, &first).await;
 }
 
 /// A fixed instant with whole seconds, `days` after 15 June 2026 12:00 UTC.
@@ -595,6 +599,56 @@ async fn deleted_items<S: Store>(store: &S, subscription: &SubscriptionRecord) {
     assert!(
         left.is_empty() && untouched == other.items,
         "store did not delete every item for an empty list, or touched another subscription: left {left:?}, other {untouched:?}"
+    );
+}
+
+/// Rule 16.
+async fn deleted_subscription<S: Store>(store: &S, billable: &BillableId) {
+    let new = new_subscription(
+        billable,
+        "deleted",
+        "sub_deleted",
+        vec![new_item("si_deleted", "price_1", Some(1))],
+    );
+    let doomed = ok(store.insert_subscription(&new).await, "insert a subscription");
+    let before = ok(
+        store
+            .subscriptions(&SubscriptionQuery::new().billable(billable.clone()))
+            .await,
+        "list subscriptions",
+    )
+    .len();
+    ok(
+        store.delete_subscription(doomed.id).await,
+        "delete a subscription",
+    );
+    let found = ok(
+        store.find_subscription_by_stripe_id("sub_deleted").await,
+        "find a subscription by Stripe ID",
+    );
+    assert!(
+        found.is_none(),
+        "store still found a deleted subscription: {found:?}"
+    );
+    let after = ok(
+        store
+            .subscriptions(&SubscriptionQuery::new().billable(billable.clone()))
+            .await,
+        "list subscriptions",
+    )
+    .len();
+    assert!(
+        after + 1 == before,
+        "store deleted more than one subscription: {before} before, {after} after"
+    );
+    ok(
+        store.delete_subscription(doomed.id).await,
+        "delete an unknown subscription",
+    );
+    let again = store.insert_subscription(&new).await;
+    assert!(
+        again.is_ok(),
+        "store kept the items of a deleted subscription, so their Stripe IDs cannot be inserted again: {again:?}"
     );
 }
 

@@ -284,6 +284,17 @@ pub trait Store: Send + Sync + fmt::Debug + 'static {
         subscription: &SubscriptionRecord,
     ) -> Result<(), StoreError>;
 
+    /// Deletes a subscription row and its items, found by the primary key of
+    /// the subscription.
+    ///
+    /// Deleting a subscription that does not exist succeeds and changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the storage backend fails.
+    async fn delete_subscription(&self, id: i64) -> Result<(), StoreError>;
+
     /// Finds the subscription with the given Stripe subscription ID, with its
     /// items.
     ///

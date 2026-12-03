@@ -219,6 +219,13 @@ impl Store for MemoryStore {
         Ok(())
     }
 
+    async fn delete_subscription(&self, id: i64) -> Result<(), StoreError> {
+        self.lock()?
+            .subscriptions
+            .retain(|subscription| subscription.id != id);
+        Ok(())
+    }
+
     async fn find_subscription_by_stripe_id(
         &self,
         stripe_id: &str,

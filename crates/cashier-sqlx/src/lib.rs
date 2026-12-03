@@ -1056,6 +1056,18 @@ impl Store for SqlxStore {
         }
     }
 
+    async fn delete_subscription(&self, id: i64) -> Result<(), StoreError> {
+        // The items go first, so a failure in between leaves a subscription
+        // without items, which a second delete removes, and never items
+        // without a subscription.
+        let (sql, values) = self.queries.delete_items(&self.dialect(), id, &[]);
+        self.execute(&sql, &values).await.map_err(backend_error)?;
+        self.execute(&self.queries.delete_subscription, &[Value::Int(id)])
+            .await
+            .map_err(backend_error)?;
+        Ok(())
+    }
+
     async fn delete_subscription_items(
         &self,
         subscription_id: i64,

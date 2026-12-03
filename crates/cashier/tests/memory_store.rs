@@ -172,6 +172,10 @@ impl Store for FaultyStore {
             .delete_subscription_items(subscription_id, keep_stripe_ids)
             .await
     }
+
+    async fn delete_subscription(&self, id: i64) -> Result<(), StoreError> {
+        self.inner.delete_subscription(id).await
+    }
 }
 
 async fn run_with_fault(fault: Fault) {

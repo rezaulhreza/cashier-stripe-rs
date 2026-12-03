@@ -196,6 +196,7 @@ impl Dialect {
                 p.next(),
                 p.next()
             ),
+            delete_subscription: format!("delete from {subscriptions} where id = {}", p.first()),
             subscription_exists: format!(
                 "select count(*) from {subscriptions} where id = {}",
                 p.first()
@@ -247,6 +248,7 @@ pub(crate) struct Queries {
     pub subscription_select: String,
     pub insert_subscription: String,
     pub update_subscription: String,
+    pub delete_subscription: String,
     pub subscription_exists: String,
     /// `select .. from subscription_items`, without a `where` clause.
     pub item_select: String,
