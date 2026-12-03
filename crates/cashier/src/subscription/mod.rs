@@ -2,6 +2,7 @@
 
 mod behaviour;
 mod builder;
+mod cancellation;
 mod item;
 mod operations;
 pub(crate) mod remote;

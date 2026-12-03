@@ -904,3 +904,257 @@ async fn item_swap_changes_the_price_of_a_single_price_subscription() {
         Some("price_2")
     );
 }
+
+#[tokio::test]
+async fn cancel_ends_at_the_period_end_and_stays_active() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("cancel_at_period_end", "true")
+            .form_urlencoded_tuple("cancellation_details[feedback]", "too_expensive");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem {
+                period_end: 4_102_444_800,
+                ..StripeItem::new("si_1", "price_1", Some(1))
+            }],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(
+        s.cashier,
+        subscription.cancel(opts!({
+            "cancel_at_period_end": false,
+            "cancellation_details": { "feedback": "too_expensive" },
+        })),
+    )
+    .await
+    .unwrap();
+
+    update.assert();
+    let period_end = chrono::DateTime::from_timestamp(4_102_444_800, 0);
+    assert_eq!(subscription.ends_at, period_end);
+    assert!(subscription.active());
+    assert!(subscription.canceled());
+    assert!(subscription.on_grace_period());
+    assert!(!subscription.recurring());
+    assert!(!subscription.ended());
+    assert_eq!(subscription.stripe_status, SubscriptionStatus::Active);
+    assert_eq!(reload(&s.store).await.ends_at, period_end);
+}
+
+#[tokio::test]
+async fn cancel_on_trial_ends_when_the_trial_ends() {
+    let s = setup().await;
+    s.server.mock(|when, then| {
+        when.method(POST).path("/v1/subscriptions/sub_1");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "trialing",
+            &[StripeItem::new("si_1", "price_1", Some(1))],
+        ));
+    });
+    let trial_end = chrono::Utc::now() + chrono::Duration::days(7);
+    let trial_end = chrono::DateTime::from_timestamp(trial_end.timestamp(), 0).unwrap();
+    let mut subscription = single(&s.store, 1).await;
+    subscription.trial_ends_at = Some(trial_end);
+
+    Cashier::scope(s.cashier, subscription.cancel(Options::new()))
+        .await
+        .unwrap();
+
+    assert_eq!(subscription.ends_at, Some(trial_end));
+    assert!(subscription.on_grace_period());
+}
+
+#[tokio::test]
+async fn cancel_at_stores_the_time_stripe_reports() {
+    let s = setup().await;
+    let at = chrono::Utc::now() + chrono::Duration::days(90);
+    let mut body = support::subscription_value(
+        "sub_1",
+        "active",
+        &[StripeItem::new("si_1", "price_1", Some(1))],
+    );
+    body["cancel_at"] = serde_json::json!(at.timestamp());
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("cancel_at", at.timestamp().to_string())
+            .form_urlencoded_tuple("proration_behavior", "create_prorations");
+        then.status(200).body(body.to_string());
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, subscription.cancel_at(at, Options::new()))
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(
+        subscription.ends_at.map(|at| at.timestamp()),
+        Some(at.timestamp())
+    );
+    assert!(subscription.active());
+}
+
+#[tokio::test]
+async fn cancel_now_prorates_and_ends_the_subscription() {
+    let s = setup().await;
+    let delete = s.server.mock(|when, then| {
+        when.method(httpmock::Method::DELETE)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("prorate", "true")
+            .form_urlencoded_tuple_missing("invoice_now")
+            .form_urlencoded_tuple("cancellation_details[comment]", "No longer needed.");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "canceled",
+            &[StripeItem::new("si_1", "price_1", Some(1))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(
+        s.cashier,
+        subscription.cancel_now(opts!({
+            "prorate": false,
+            "cancellation_details": { "comment": "No longer needed." },
+        })),
+    )
+    .await
+    .unwrap();
+
+    delete.assert();
+    assert_eq!(subscription.stripe_status, SubscriptionStatus::Canceled);
+    assert!(subscription.ended());
+    assert!(!subscription.active());
+    let stored = reload(&s.store).await;
+    assert_eq!(stored.stripe_status, SubscriptionStatus::Canceled);
+    assert!(stored.ends_at.is_some());
+}
+
+#[tokio::test]
+async fn cancel_now_and_invoice_without_proration() {
+    let s = setup().await;
+    let delete = s.server.mock(|when, then| {
+        when.method(httpmock::Method::DELETE)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("prorate", "false")
+            .form_urlencoded_tuple("invoice_now", "true");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "canceled",
+            &[StripeItem::new("si_1", "price_1", Some(1))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, async {
+        subscription
+            .no_prorate()
+            .cancel_now_and_invoice(Options::new())
+            .await
+    })
+    .await
+    .unwrap();
+
+    delete.assert();
+}
+
+#[tokio::test]
+async fn resume_clears_the_end_and_keeps_a_running_trial() {
+    let s = setup().await;
+    let trial_end = chrono::Utc::now() + chrono::Duration::days(7);
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("cancel_at_period_end", "false")
+            .form_urlencoded_tuple("trial_end", trial_end.timestamp().to_string());
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "trialing",
+            &[StripeItem::new("si_1", "price_1", Some(1))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+    subscription.trial_ends_at = Some(trial_end);
+    subscription.ends_at = Some(trial_end);
+
+    Cashier::scope(s.cashier, subscription.resume())
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(subscription.ends_at, None);
+    assert!(subscription.on_trial());
+    assert!(!subscription.on_grace_period());
+    assert_eq!(reload(&s.store).await.ends_at, None);
+}
+
+#[tokio::test]
+async fn resume_without_a_trial_ends_the_trial_now() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("trial_end", "now");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_1", "price_1", Some(1))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+    subscription.ends_at = Some(chrono::Utc::now() + chrono::Duration::days(3));
+
+    Cashier::scope(s.cashier, subscription.resume())
+        .await
+        .unwrap();
+
+    update.assert();
+    assert!(subscription.recurring());
+}
+
+#[tokio::test]
+async fn resume_after_the_grace_period_is_refused() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut ended = single(&s.store, 1).await;
+    ended.ends_at = Some(chrono::Utc::now() - chrono::Duration::days(1));
+    let mut running = ended.clone();
+    running.ends_at = None;
+
+    let after = Cashier::scope(s.cashier.clone(), ended.resume()).await;
+    let never = Cashier::scope(s.cashier, running.resume()).await;
+
+    for result in [after, never] {
+        assert!(
+            matches!(&result, Err(Error::NotOnGracePeriod(id)) if id == "sub_1"),
+            "{result:?}"
+        );
+    }
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn mark_as_canceled_changes_only_the_store() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, subscription.mark_as_canceled())
+        .await
+        .unwrap();
+
+    any.assert_calls(0);
+    assert_eq!(subscription.stripe_status, SubscriptionStatus::Canceled);
+    assert!(subscription.ended());
+    assert_eq!(
+        reload(&s.store).await.stripe_status,
+        SubscriptionStatus::Canceled
+    );
+}
