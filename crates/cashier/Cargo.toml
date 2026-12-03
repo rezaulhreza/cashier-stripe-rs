@@ -48,7 +48,7 @@ dotenvy.workspace = true
 httpmock.workspace = true
 trybuild.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 
 [[test]]
 name = "memory_store"
