@@ -1,12 +1,44 @@
 //! Helpers for testing code that uses Cashier.
 //!
-//! [`store_conformance`] checks a [`Store`] implementation.
+//! [`store_conformance`] checks a [`Store`] implementation. [`fake_cashier`]
+//! creates a [`Cashier`] that talks to a mock Stripe server.
 //!
 //! Available with the `test-support` feature.
 // The suite reports a broken rule by panicking, as an assertion does.
 #![allow(clippy::panic)]
 
+use std::sync::Arc;
+
 use crate::store::{BillableId, BillableRecord, Store, StoreError};
+use crate::{Cashier, CashierConfig};
+
+/// Creates a [`Cashier`] that sends Stripe requests to `api_base`, for example
+/// a mock server.
+///
+/// The secret key is `sk_test_123`. The instance is not the global one: pass
+/// it to [`Cashier::scope`] or hand it to the code under test.
+///
+/// # Panics
+///
+/// Panics when `api_base` is not a valid URL.
+///
+/// ```no_run
+/// use cashier::{store::MemoryStore, testing::fake_cashier};
+///
+/// let cashier = fake_cashier("http://127.0.0.1:12111", MemoryStore::default());
+/// assert_eq!(cashier.config().secret(), "sk_test_123");
+/// ```
+#[must_use]
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper fails loudly on a bad URL"
+)]
+pub fn fake_cashier(api_base: &str, store: impl Store) -> Arc<Cashier> {
+    let config = CashierConfig::builder("sk_test_123")
+        .api_base(api_base)
+        .build();
+    Arc::new(Cashier::new(config, store).expect("api_base must be a valid URL"))
+}
 
 /// Checks that a [`Store`] follows the rules Cashier relies on.
 ///

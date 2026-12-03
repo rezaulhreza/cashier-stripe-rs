@@ -15,22 +15,43 @@ name = "cashier"
 all-features = true
 
 [features]
-# Exposes `cashier::testing`, the conformance suite for `Store` implementations.
+default = ["native-tls"]
+# The TLS backend of the Stripe client. Enable one of them.
+native-tls = ["async-stripe/default-tls"]
+rustls = ["async-stripe/rustls-tls-webpki-roots", "async-stripe/rustls-ring"]
+# Exposes `cashier::testing`: the conformance suite for `Store` implementations
+# and `fake_cashier` for testing code that uses `Cashier`.
 test-support = []
 
 [dependencies]
+async-stripe.workspace = true
+async-stripe-client-core.workspace = true
+async-stripe-shared.workspace = true
+async-stripe-types.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+miniserde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde_qs.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 uuid.workspace = true
 
 [dev-dependencies]
+httpmock.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[test]]
 name = "memory_store"
+required-features = ["test-support"]
+
+[[test]]
+name = "cashier"
+required-features = ["test-support"]
+
+[[test]]
+name = "cashier_uninit"
 required-features = ["test-support"]
 
 [lints]

@@ -78,6 +78,10 @@ impl Options {
         }
     }
 
+    pub(crate) fn as_map(&self) -> &Map<String, Value> {
+        &self.0
+    }
+
     /// Merges these options over `defaults`. Values in `self` win.
     #[must_use]
     pub fn merged_over(self, defaults: Options) -> Options {

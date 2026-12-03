@@ -166,6 +166,20 @@ impl CashierConfig {
     pub fn api_base(&self) -> Option<&str> {
         self.api_base.as_deref()
     }
+
+    /// Formats an amount with the function from
+    /// [`CashierConfigBuilder::format_currency_using`], or returns `None` when
+    /// no such function is set.
+    pub(crate) fn format_with_custom_formatter(
+        &self,
+        amount: i64,
+        currency: &str,
+        locale: &str,
+    ) -> Option<String> {
+        self.format_currency_using
+            .as_ref()
+            .map(|format| format(amount, currency, locale))
+    }
 }
 
 /// Prints `..` without quotes, so the formatter shows as `Some(..)`.

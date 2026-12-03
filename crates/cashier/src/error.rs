@@ -12,14 +12,35 @@ pub enum Error {
     #[error("missing required configuration: {0}")]
     MissingConfig(&'static str),
 
-    /// A value cannot become an options map: it does not serialise, or it
-    /// serialises to something other than a JSON object. The payload says why.
+    /// `Cashier` was used before it was set up.
+    #[error("Cashier is not initialised")]
+    NotInitialised,
+
+    /// `Cashier` was set up a second time.
+    #[error("Cashier is already initialised")]
+    AlreadyInitialised,
+
+    /// A value cannot become an options map, or an options map cannot be
+    /// encoded for Stripe. The first happens when the value does not serialise
+    /// or serialises to something other than a JSON object. The second happens
+    /// when the options nest too deeply. The payload says why.
     #[error("invalid options: {0}")]
     InvalidOptions(String),
 
     /// The store failed. The payload says why.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),
+
+    /// Stripe or the Stripe client failed: Stripe returned an API error, the
+    /// network failed, the response did not decode, or the client
+    /// configuration is invalid. The payload says which.
+    #[error(transparent)]
+    Stripe(#[from] stripe::StripeError),
+
+    /// A request option holds an idempotency key that Stripe would reject.
+    /// The source says why: the key is empty or longer than 255 characters.
+    #[error("invalid idempotency key")]
+    InvalidIdempotencyKey(#[from] stripe::IdempotentKeyError),
 }
 
 /// A `Result` that uses [`Error`] as the default error type.
