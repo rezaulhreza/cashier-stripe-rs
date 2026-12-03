@@ -1,17 +1,26 @@
 //! Subscriptions and their items, as Cashier stores them.
 
 mod behaviour;
+mod builder;
 mod item;
+pub(crate) mod remote;
 
 use chrono::{DateTime, Utc};
+use stripe_client_core::StripeMethod;
 use stripe_shared::SubscriptionStatus;
 
 pub use behaviour::{PaymentBehaviour, ProrationBehaviour};
+pub use builder::{IntoPrices, SubscriptionBuilder};
 pub use item::SubscriptionItem;
 
 use crate::cashier::Cashier;
-use crate::error::{Error, Result, SubscriptionUpdateFailureReason};
+use crate::error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
+use crate::options::Options;
+use crate::path;
+use crate::payment::Payment;
 use crate::store::{self, BillableId, SubscriptionRecord};
+use crate::time::now;
+use remote::{LatestInvoice, is_card_error};
 
 /// A Stripe subscription of a billable, with its local state.
 ///
@@ -51,6 +60,10 @@ pub struct Subscription {
     pub updated_at: Option<DateTime<Utc>>,
     /// The items: one for each price.
     pub items: Vec<SubscriptionItem>,
+    /// Whether the next change confirms or reports an incomplete payment.
+    confirm_incomplete_payment: bool,
+    /// The options of the next payment confirmation.
+    payment_confirmation_options: Options,
 }
 
 impl Subscription {
@@ -74,7 +87,169 @@ impl Subscription {
                 .into_iter()
                 .map(SubscriptionItem::from)
                 .collect(),
+            confirm_incomplete_payment: true,
+            payment_confirmation_options: Options::new(),
         }
+    }
+
+    /// The store record of the subscription and its items.
+    pub(crate) fn to_record(&self) -> SubscriptionRecord {
+        SubscriptionRecord {
+            id: self.id,
+            billable_id: self.billable_id.clone(),
+            type_: self.type_.clone(),
+            stripe_id: self.stripe_id.clone(),
+            stripe_status: self.stripe_status.clone(),
+            stripe_price: self.stripe_price.clone(),
+            quantity: self.quantity,
+            trial_ends_at: self.trial_ends_at,
+            ends_at: self.ends_at,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            items: self.items.iter().map(SubscriptionItem::to_record).collect(),
+        }
+    }
+
+    /// Sets `updated_at` to now and writes the row to the store.
+    ///
+    /// Callers change a copy and keep it only after this succeeds, so a store
+    /// failure leaves the caller's subscription as it was.
+    pub(crate) async fn write(&mut self, cashier: &Cashier) -> Result<()> {
+        self.updated_at = Some(now());
+        cashier
+            .store()
+            .update_subscription(&self.to_record())
+            .await?;
+        Ok(())
+    }
+
+    /// Does not report or confirm an incomplete payment after the next change.
+    ///
+    /// By default, a change that leaves a payment incomplete confirms it when
+    /// it only needs a confirmation, and returns
+    /// [`Error::IncompletePayment`] otherwise.
+    pub fn ignore_incomplete_payments(&mut self) -> &mut Self {
+        self.confirm_incomplete_payment = false;
+        self
+    }
+
+    /// Sets the options of the payment confirmation that the next change
+    /// sends when its payment needs one, for example a `return_url`.
+    pub fn with_payment_confirmation_options(&mut self, options: Options) -> &mut Self {
+        self.payment_confirmation_options = options;
+        self
+    }
+
+    /// Fetches the Stripe subscription.
+    ///
+    /// Sends `GET /subscriptions/{id}` with the fields to expand, for example
+    /// `"latest_invoice"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotInitialised`] when there is no [`Cashier`] for the
+    /// current code, [`Error::InvalidId`] when the Stripe subscription ID is
+    /// blank, `.` or `..`, and [`Error::Stripe`] when Stripe fails.
+    pub async fn as_stripe_subscription(
+        &self,
+        expand: &[&str],
+    ) -> Result<stripe_shared::Subscription> {
+        let cashier = Cashier::current()?;
+        Ok(*remote::retrieve(&cashier, &self.stripe_id, expand).await?)
+    }
+
+    /// Updates the Stripe subscription with `options`.
+    ///
+    /// Sends `POST /subscriptions/{id}`. The local row does not change.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`as_stripe_subscription`](Subscription::as_stripe_subscription).
+    pub async fn update_stripe_subscription(
+        &self,
+        options: Options,
+    ) -> Result<stripe_shared::Subscription> {
+        let cashier = Cashier::current()?;
+        Ok(*remote::update(&cashier, &self.stripe_id, &options).await?)
+    }
+
+    /// The payment of the latest invoice, or `None` when the latest invoice
+    /// has no payment intent.
+    ///
+    /// Fetches the subscription with the payments of its latest invoice, then
+    /// the payment intent of the last payment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`as_stripe_subscription`](Subscription::as_stripe_subscription).
+    pub async fn latest_payment(&self) -> Result<Option<Payment>> {
+        let cashier = Cashier::current()?;
+        let path = remote::subscription_path(&self.stripe_id)?;
+        let latest: LatestInvoice = cashier
+            .request(
+                StripeMethod::Get,
+                &path,
+                &remote::expand(&["latest_invoice.payments"]),
+            )
+            .await?;
+        let Some(intent) = latest.payment_intent() else {
+            return Ok(None);
+        };
+        let path = format!("/payment_intents/{}", path::id("payment intent", intent)?);
+        let intent = cashier
+            .request(StripeMethod::Get, &path, &Options::new())
+            .await?;
+        Ok(Some(Payment::new(intent)))
+    }
+
+    /// Confirms or reports an incomplete payment after a change.
+    ///
+    /// A payment that only needs a confirmation is confirmed, with
+    /// `payment_method` when it is given. A declined card leaves the payment
+    /// as it was. Then the status is read again, and a payment that is still
+    /// incomplete is returned as [`Error::IncompletePayment`]. Any other
+    /// incomplete payment is returned at once.
+    pub(crate) async fn handle_payment_failure(
+        &mut self,
+        cashier: &Cashier,
+        payment_method: Option<&str>,
+    ) -> Result<()> {
+        let confirm = std::mem::replace(&mut self.confirm_incomplete_payment, true);
+        let mut options = std::mem::take(&mut self.payment_confirmation_options);
+        if !confirm || !self.has_incomplete_payment() {
+            return Ok(());
+        }
+        let Some(mut payment) = self.latest_payment().await? else {
+            return Ok(());
+        };
+        match payment.validate() {
+            Err(Error::IncompletePayment {
+                kind: IncompletePaymentKind::RequiresConfirmation,
+                ..
+            }) => {}
+            other => return other,
+        }
+
+        if let Some(payment_method) = payment_method {
+            options.insert("payment_method", payment_method);
+        }
+        match payment.confirm(options).await {
+            Ok(()) => {}
+            Err(error) if is_card_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+
+        let stripe = remote::retrieve(cashier, &self.stripe_id, &[]).await?;
+        let mut next = self.clone();
+        next.stripe_status = stripe.status.clone();
+        next.write(cashier).await?;
+        *self = next;
+        if self.has_incomplete_payment() {
+            payment.validate()?;
+        }
+        Ok(())
     }
 
     /// Whether the subscription has several prices: `stripe_price` is `None`.

@@ -31,6 +31,24 @@ pub struct SubscriptionItem {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
+impl SubscriptionItem {
+    /// The store record of the item.
+    pub(crate) fn to_record(&self) -> SubscriptionItemRecord {
+        SubscriptionItemRecord {
+            id: self.id,
+            subscription_id: self.subscription_id,
+            stripe_id: self.stripe_id.clone(),
+            stripe_product: self.stripe_product.clone(),
+            stripe_price: self.stripe_price.clone(),
+            meter_id: self.meter_id.clone(),
+            quantity: self.quantity,
+            meter_event_name: self.meter_event_name.clone(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 impl From<SubscriptionItemRecord> for SubscriptionItem {
     fn from(record: SubscriptionItemRecord) -> Self {
         Self {

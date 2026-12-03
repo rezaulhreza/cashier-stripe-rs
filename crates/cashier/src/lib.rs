@@ -112,6 +112,7 @@ pub mod store;
 mod subscription;
 #[cfg(feature = "test-support")]
 pub mod testing;
+mod time;
 
 pub use billable::{Address, Billable, ManagesCustomer, ManagesPaymentMethods};
 pub use cashier::{Cashier, RequestOptions};
@@ -124,7 +125,10 @@ pub use config::{CashierConfig, CashierConfigBuilder};
 pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
 pub use options::Options;
 pub use payment::Payment;
-pub use subscription::{PaymentBehaviour, ProrationBehaviour, Subscription, SubscriptionItem};
+pub use subscription::{
+    IntoPrices, PaymentBehaviour, ProrationBehaviour, Subscription, SubscriptionBuilder,
+    SubscriptionItem,
+};
 
 pub use ::stripe;
 /// The `miniserde` crate. The response type `T` of [`Cashier::request`] must

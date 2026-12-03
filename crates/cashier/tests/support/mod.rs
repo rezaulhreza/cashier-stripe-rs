@@ -235,3 +235,21 @@ pub fn customer_with_default_json(id: &str, default: Option<&str>) -> String {
     })
     .to_string()
 }
+
+/// A subscription whose latest invoice was paid by `payment_intent`, as
+/// Stripe returns it with `latest_invoice.payments` expanded. Only the fields
+/// on that path are present.
+pub fn latest_payment_json(subscription: &str, payment_intent: &str) -> String {
+    serde_json::json!({
+        "object": "subscription",
+        "id": subscription,
+        "latest_invoice": {
+            "object": "invoice",
+            "payments": {
+                "object": "list",
+                "data": [{ "payment": { "type": "payment_intent", "payment_intent": payment_intent } }],
+            },
+        },
+    })
+    .to_string()
+}
