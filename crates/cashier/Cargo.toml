@@ -1,0 +1,18 @@
+[package]
+name = "cashier-stripe-rs"
+version = "0.1.0"
+description = "A framework-agnostic Rust library for Stripe billing."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords = ["stripe", "billing", "subscriptions", "payments"]
+categories = ["api-bindings", "web-programming"]
+
+[lib]
+name = "cashier"
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

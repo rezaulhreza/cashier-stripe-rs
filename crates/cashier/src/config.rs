@@ -1,0 +1,281 @@
+//! Cashier configuration: settings and feature toggles.
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::error::{Error, Result};
+
+type CurrencyFormatter = Arc<dyn Fn(i64, &str, &str) -> String + Send + Sync>;
+
+const DEFAULT_PATH: &str = "stripe";
+const DEFAULT_CURRENCY: &str = "usd";
+const DEFAULT_CURRENCY_LOCALE: &str = "en";
+
+/// Configuration for Cashier.
+///
+/// Build one with [`CashierConfig::builder`], or read it from the environment
+/// with [`CashierConfig::from_env`].
+///
+/// ```
+/// use cashier::CashierConfig;
+///
+/// let config = CashierConfig::builder("sk_test_123")
+///     .currency("gbp")
+///     .currency_locale("en_GB")
+///     .build();
+/// assert_eq!(config.currency(), "gbp");
+/// ```
+#[derive(Clone)]
+pub struct CashierConfig {
+    secret: String,
+    key: Option<String>,
+    path: String,
+    currency: String,
+    currency_locale: String,
+    deactivate_past_due: bool,
+    deactivate_incomplete: bool,
+    calculate_taxes: bool,
+    billing_portal_return_url: Option<String>,
+    api_base: Option<String>,
+    format_currency_using: Option<CurrencyFormatter>,
+}
+
+impl CashierConfig {
+    /// Starts a [`CashierConfigBuilder`] with the Stripe secret key.
+    pub fn builder(secret: impl Into<String>) -> CashierConfigBuilder {
+        CashierConfigBuilder {
+            config: CashierConfig {
+                secret: secret.into(),
+                key: None,
+                path: DEFAULT_PATH.to_owned(),
+                currency: DEFAULT_CURRENCY.to_owned(),
+                currency_locale: DEFAULT_CURRENCY_LOCALE.to_owned(),
+                deactivate_past_due: true,
+                deactivate_incomplete: true,
+                calculate_taxes: false,
+                billing_portal_return_url: None,
+                api_base: None,
+                format_currency_using: None,
+            },
+        }
+    }
+
+    /// Reads the configuration from the process environment.
+    ///
+    /// See [`CashierConfig::from_lookup`] for the variable names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MissingConfig`] when `STRIPE_SECRET` is not set or is
+    /// blank.
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the configuration through a lookup function.
+    ///
+    /// The lookup maps a variable name to its value. The names are
+    /// `STRIPE_SECRET` (required), `STRIPE_KEY`, `CASHIER_PATH`,
+    /// `CASHIER_CURRENCY` and `CASHIER_CURRENCY_LOCALE`. A variable that the
+    /// lookup does not return keeps its default value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MissingConfig`] when the lookup has no `STRIPE_SECRET`,
+    /// or the value is empty or only whitespace.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let secret = lookup("STRIPE_SECRET")
+            .filter(|secret| !secret.trim().is_empty())
+            .ok_or(Error::MissingConfig("STRIPE_SECRET"))?;
+        let mut builder = Self::builder(secret);
+        if let Some(key) = lookup("STRIPE_KEY") {
+            builder = builder.key(key);
+        }
+        if let Some(path) = lookup("CASHIER_PATH") {
+            builder = builder.path(path);
+        }
+        if let Some(currency) = lookup("CASHIER_CURRENCY") {
+            builder = builder.currency(currency);
+        }
+        if let Some(locale) = lookup("CASHIER_CURRENCY_LOCALE") {
+            builder = builder.currency_locale(locale);
+        }
+        Ok(builder.build())
+    }
+
+    /// The Stripe secret API key.
+    #[must_use]
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    /// The Stripe publishable API key, if set.
+    #[must_use]
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// The path prefix that the application mounts its Stripe webhook route
+    /// under. The default is `stripe`.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The default currency code. The default is `usd`.
+    #[must_use]
+    pub fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    /// The locale used to format money. The default is `en`.
+    #[must_use]
+    pub fn currency_locale(&self) -> &str {
+        &self.currency_locale
+    }
+
+    /// Whether a `past_due` subscription counts as inactive. The default is
+    /// `true`.
+    #[must_use]
+    pub fn deactivate_past_due(&self) -> bool {
+        self.deactivate_past_due
+    }
+
+    /// Whether an `incomplete` subscription counts as inactive. The default is
+    /// `true`.
+    #[must_use]
+    pub fn deactivate_incomplete(&self) -> bool {
+        self.deactivate_incomplete
+    }
+
+    /// Whether Stripe Tax calculates taxes automatically. The default is
+    /// `false`.
+    #[must_use]
+    pub fn calculate_taxes(&self) -> bool {
+        self.calculate_taxes
+    }
+
+    /// The default return URL for the billing portal, if set.
+    #[must_use]
+    pub fn billing_portal_return_url(&self) -> Option<&str> {
+        self.billing_portal_return_url.as_deref()
+    }
+
+    /// A custom Stripe API base URL, if set. Use it to point at `stripe-mock`.
+    #[must_use]
+    pub fn api_base(&self) -> Option<&str> {
+        self.api_base.as_deref()
+    }
+}
+
+/// Prints `..` without quotes, so the formatter shows as `Some(..)`.
+struct Elided;
+
+impl fmt::Debug for Elided {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("..")
+    }
+}
+
+impl fmt::Debug for CashierConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CashierConfig")
+            .field("secret", &"sk_***")
+            .field("key", &self.key)
+            .field("path", &self.path)
+            .field("currency", &self.currency)
+            .field("currency_locale", &self.currency_locale)
+            .field("deactivate_past_due", &self.deactivate_past_due)
+            .field("deactivate_incomplete", &self.deactivate_incomplete)
+            .field("calculate_taxes", &self.calculate_taxes)
+            .field("billing_portal_return_url", &self.billing_portal_return_url)
+            .field("api_base", &self.api_base)
+            .field(
+                "format_currency_using",
+                &self.format_currency_using.as_ref().map(|_| Elided),
+            )
+            .finish()
+    }
+}
+
+/// Builds a [`CashierConfig`]. Create it with [`CashierConfig::builder`].
+#[derive(Debug, Clone)]
+#[must_use = "call `build()` to get the `CashierConfig`"]
+pub struct CashierConfigBuilder {
+    config: CashierConfig,
+}
+
+impl CashierConfigBuilder {
+    /// Sets the Stripe publishable API key.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.config.key = Some(key.into());
+        self
+    }
+
+    /// Sets the path prefix that the application mounts its Stripe webhook
+    /// route under.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.config.path = path.into();
+        self
+    }
+
+    /// Sets the default currency code.
+    pub fn currency(mut self, currency: impl Into<String>) -> Self {
+        self.config.currency = currency.into();
+        self
+    }
+
+    /// Sets the locale used to format money.
+    pub fn currency_locale(mut self, locale: impl Into<String>) -> Self {
+        self.config.currency_locale = locale.into();
+        self
+    }
+
+    /// Sets the default return URL for the billing portal.
+    pub fn billing_portal_return_url(mut self, url: impl Into<String>) -> Self {
+        self.config.billing_portal_return_url = Some(url.into());
+        self
+    }
+
+    /// Sets a custom Stripe API base URL, for example for `stripe-mock`.
+    pub fn api_base(mut self, url: impl Into<String>) -> Self {
+        self.config.api_base = Some(url.into());
+        self
+    }
+
+    /// Counts `past_due` subscriptions as active.
+    pub fn keep_past_due_subscriptions_active(mut self) -> Self {
+        self.config.deactivate_past_due = false;
+        self
+    }
+
+    /// Counts `incomplete` subscriptions as active.
+    pub fn keep_incomplete_subscriptions_active(mut self) -> Self {
+        self.config.deactivate_incomplete = false;
+        self
+    }
+
+    /// Turns on automatic tax calculation.
+    pub fn calculate_taxes(mut self) -> Self {
+        self.config.calculate_taxes = true;
+        self
+    }
+
+    /// Sets the function that formats money.
+    ///
+    /// The function receives the amount in minor units, the currency code and
+    /// the locale.
+    pub fn format_currency_using(
+        mut self,
+        formatter: impl Fn(i64, &str, &str) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.config.format_currency_using = Some(Arc::new(formatter));
+        self
+    }
+
+    /// Finishes the builder.
+    #[must_use]
+    pub fn build(self) -> CashierConfig {
+        self.config
+    }
+}
