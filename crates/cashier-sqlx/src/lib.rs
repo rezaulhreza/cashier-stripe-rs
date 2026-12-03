@@ -583,10 +583,10 @@ impl SqlxStore {
     }
 
     async fn count(&self, sql: &str, values: &[Value]) -> Result<i64, StoreError> {
-        let rows: Vec<(i64,)> = with_backend!(self, |backend, pool| {
-            backend::fetch(pool, sql, values).await
-        })
-        .map_err(backend_error)?;
+        let rows: Result<Vec<(i64,)>, sqlx::Error> =
+            with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+                .await);
+        let rows = rows.map_err(backend_error)?;
         Ok(rows.first().map_or(0, |row| row.0))
     }
 
@@ -595,9 +595,10 @@ impl SqlxStore {
         sql: &str,
         values: &[Value],
     ) -> Result<Vec<BillableRow>, StoreError> {
-        with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
-            .await)
-        .map_err(backend_error)
+        let rows: Result<Vec<BillableRow>, sqlx::Error> =
+            with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+                .await);
+        rows.map_err(backend_error)
     }
 
     async fn subscription_rows(
@@ -605,15 +606,17 @@ impl SqlxStore {
         sql: &str,
         values: &[Value],
     ) -> Result<Vec<SubscriptionRow>, StoreError> {
-        with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
-            .await)
-        .map_err(backend_error)
+        let rows: Result<Vec<SubscriptionRow>, sqlx::Error> =
+            with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+                .await);
+        rows.map_err(backend_error)
     }
 
     async fn item_rows(&self, sql: &str, values: &[Value]) -> Result<Vec<ItemRow>, StoreError> {
-        with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
-            .await)
-        .map_err(backend_error)
+        let rows: Result<Vec<ItemRow>, sqlx::Error> =
+            with_backend!(self, |backend, pool| backend::fetch(pool, sql, values)
+                .await);
+        rows.map_err(backend_error)
     }
 
     fn billable_record(&self, row: BillableRow) -> Result<BillableRecord, StoreError> {
@@ -816,15 +819,16 @@ impl Store for SqlxStore {
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
 
-        let inserted = with_backend!(self, |backend, pool| {
-            backend::insert_subscription(
-                pool,
-                (&self.queries.insert_subscription, &values),
-                &self.queries.insert_item,
-                &items,
-            )
-            .await
-        });
+        let inserted: Result<(i64, Vec<i64>), InsertError> =
+            with_backend!(self, |backend, pool| {
+                backend::insert_subscription(
+                    pool,
+                    (&self.queries.insert_subscription, &values),
+                    &self.queries.insert_item,
+                    &items,
+                )
+                .await
+            });
         let (id, item_ids) = inserted.map_err(|failure| {
             let stripe_id = match failure.item {
                 Some(index) => subscription
