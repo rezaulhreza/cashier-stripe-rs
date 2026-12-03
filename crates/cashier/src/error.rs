@@ -20,6 +20,26 @@ pub enum Error {
     #[error("Cashier is already initialised")]
     AlreadyInitialised,
 
+    /// The billable has no Stripe customer ID, or the ID is blank, `.` or `..`,
+    /// so a Stripe customer operation cannot run. Create the Stripe customer
+    /// first, or correct the stored ID.
+    #[error("{billable} has no usable Stripe customer ID")]
+    InvalidCustomer {
+        /// The full type path from `std::any::type_name`, for example
+        /// `"my_app::models::User"`.
+        billable: &'static str,
+    },
+
+    /// The billable already has a Stripe customer ID.
+    #[error("{billable} is already a Stripe customer with ID {stripe_id}")]
+    CustomerAlreadyCreated {
+        /// The full type path from `std::any::type_name`, for example
+        /// `"my_app::models::User"`.
+        billable: &'static str,
+        /// The existing Stripe customer ID.
+        stripe_id: String,
+    },
+
     /// A value cannot become an options map, or an options map cannot be
     /// encoded for Stripe. The first happens when the value does not serialise
     /// or serialises to something other than a JSON object. The second happens
@@ -61,5 +81,23 @@ mod tests {
         let e: Error = crate::store::StoreError::BillableNotFound(7.into()).into();
         assert!(matches!(e, Error::Store(_)));
         assert_eq!(e.to_string(), "no billable with ID 7");
+    }
+
+    #[test]
+    fn messages_name_the_billable_and_id() {
+        let e = Error::CustomerAlreadyCreated {
+            billable: "User",
+            stripe_id: "cus_123".to_owned(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "User is already a Stripe customer with ID cus_123"
+        );
+        let e = Error::InvalidCustomer { billable: "User" };
+        assert_eq!(e.to_string(), "User has no usable Stripe customer ID");
+        assert_eq!(
+            Error::MissingConfig("STRIPE_SECRET").to_string(),
+            "missing required configuration: STRIPE_SECRET"
+        );
     }
 }

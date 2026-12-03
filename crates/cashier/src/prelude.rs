@@ -1,0 +1,11 @@
+//! The items that most code using Cashier needs.
+//!
+//! ```
+//! use cashier::prelude::*;
+//! ```
+
+pub use crate::store::BillableId;
+pub use crate::{
+    Address, Billable, Cashier, CashierConfig, ManagesCustomer, Options, Result, opts,
+};
+pub use stripe_shared::Customer;

@@ -54,5 +54,9 @@ required-features = ["test-support"]
 name = "cashier_uninit"
 required-features = ["test-support"]
 
+[[test]]
+name = "customer"
+required-features = ["test-support"]
+
 [lints]
 workspace = true
