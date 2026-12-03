@@ -1,0 +1,414 @@
+//! Tests for the changes to a stored `Subscription`. Each test runs against a
+//! mock Stripe server and a `MemoryStore`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test reports a failure by panicking"
+)]
+
+mod support;
+
+use std::sync::Arc;
+
+use cashier::prelude::*;
+use cashier::store::{MemoryStore, NewSubscription, NewSubscriptionItem, Store as _};
+use cashier::stripe_shared::SubscriptionStatus;
+use cashier::testing::fake_cashier;
+use cashier::{Error, PaymentBehaviour, ProrationBehaviour, SubscriptionUpdateFailureReason};
+use httpmock::{
+    Method::{GET, POST},
+    Mock, MockServer,
+};
+use support::{StripeItem, subscription_json};
+
+struct Setup {
+    server: MockServer,
+    store: MemoryStore,
+    cashier: Arc<Cashier>,
+}
+
+async fn setup() -> Setup {
+    let server = MockServer::start_async().await;
+    let store = MemoryStore::default();
+    store.insert_billable(1);
+    let cashier = fake_cashier(&server.base_url(), store.clone());
+    Setup {
+        server,
+        store,
+        cashier,
+    }
+}
+
+fn new_item(stripe_id: &str, price: &str, quantity: Option<u64>) -> NewSubscriptionItem {
+    NewSubscriptionItem {
+        stripe_id: stripe_id.to_owned(),
+        stripe_product: "prod_1".to_owned(),
+        stripe_price: price.to_owned(),
+        meter_id: None,
+        quantity,
+        meter_event_name: None,
+    }
+}
+
+/// Stores `sub_1` with one item `si_1` of `price_1` and the given quantity.
+async fn single(store: &MemoryStore, quantity: u64) -> Subscription {
+    stored(
+        store,
+        NewSubscription {
+            billable_id: BillableId::Int(1),
+            type_: "default".to_owned(),
+            stripe_id: "sub_1".to_owned(),
+            stripe_status: SubscriptionStatus::Active,
+            stripe_price: Some("price_1".to_owned()),
+            quantity: Some(quantity),
+            trial_ends_at: None,
+            ends_at: None,
+            items: vec![new_item("si_1", "price_1", Some(quantity))],
+        },
+    )
+    .await
+}
+
+/// Stores `sub_1` with items `si_1` of `price_1` and `si_2` of `price_2`,
+/// each with quantity 1.
+async fn multiple(store: &MemoryStore) -> Subscription {
+    stored(
+        store,
+        NewSubscription {
+            billable_id: BillableId::Int(1),
+            type_: "default".to_owned(),
+            stripe_id: "sub_1".to_owned(),
+            stripe_status: SubscriptionStatus::Active,
+            stripe_price: None,
+            quantity: None,
+            trial_ends_at: None,
+            ends_at: None,
+            items: vec![
+                new_item("si_1", "price_1", Some(1)),
+                new_item("si_2", "price_2", Some(1)),
+            ],
+        },
+    )
+    .await
+}
+
+async fn stored(store: &MemoryStore, new: NewSubscription) -> Subscription {
+    Subscription::from_record(store.insert_subscription(&new).await.unwrap())
+}
+
+async fn reload(store: &MemoryStore) -> Subscription {
+    Subscription::from_record(
+        store
+            .find_subscription_by_stripe_id("sub_1")
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+}
+
+/// A mock that fails the test if any request reaches the server.
+fn no_requests(server: &MockServer) -> Mock<'_> {
+    server.mock(|when, then| {
+        when.any_request();
+        then.status(500);
+    })
+}
+
+/// Answers `GET /v1/subscriptions/sub_1` with a subscription in `status`.
+fn retrieve<'a>(server: &'a MockServer, status: &str, items: &[StripeItem]) -> Mock<'a> {
+    let body = subscription_json("sub_1", status, items);
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/subscriptions/sub_1");
+        then.status(200).body(body);
+    })
+}
+
+#[tokio::test]
+async fn update_quantity_sends_the_item_quantity_and_stores_it() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("items[0][id]", "si_1")
+            .form_urlencoded_tuple("items[0][quantity]", "5")
+            .form_urlencoded_tuple("payment_behavior", "default_incomplete")
+            .form_urlencoded_tuple("proration_behavior", "create_prorations")
+            .form_urlencoded_tuple("expand[0]", "latest_invoice.confirmation_secret");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_1", "price_1", Some(5))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+    let before = subscription.updated_at;
+
+    Cashier::scope(s.cashier, subscription.update_quantity(5))
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(subscription.quantity, Some(5));
+    assert_eq!(subscription.items[0].quantity, Some(5));
+    assert!(subscription.updated_at >= before);
+    let stored = reload(&s.store).await;
+    assert_eq!(stored.quantity, Some(5));
+    assert_eq!(stored.items[0].quantity, Some(5));
+}
+
+#[tokio::test]
+async fn increment_quantity_adds_to_the_quantity() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("items[0][quantity]", "3");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_1", "price_1", Some(3))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, subscription.increment_quantity(2))
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(subscription.quantity, Some(3));
+}
+
+#[tokio::test]
+async fn decrement_quantity_never_goes_below_one() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("items[0][quantity]", "1");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_1", "price_1", Some(1))],
+        ));
+    });
+    let mut subscription = single(&s.store, 2).await;
+
+    Cashier::scope(s.cashier, subscription.decrement_quantity(5))
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(subscription.quantity, Some(1));
+}
+
+#[tokio::test]
+async fn increment_and_invoice_always_invoices() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("proration_behavior", "always_invoice")
+            .form_urlencoded_tuple("items[0][quantity]", "4");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_1", "price_1", Some(4))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, subscription.increment_and_invoice(3))
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(
+        subscription.proration_behaviour(),
+        ProrationBehaviour::AlwaysInvoice
+    );
+}
+
+#[tokio::test]
+async fn behaviour_setters_are_sent_with_the_change() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("proration_behavior", "none")
+            .form_urlencoded_tuple("payment_behavior", "error_if_incomplete");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_1", "price_1", Some(2))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, async {
+        subscription
+            .no_prorate()
+            .error_if_payment_fails()
+            .update_quantity(2)
+            .await
+    })
+    .await
+    .unwrap();
+
+    update.assert();
+    assert_eq!(
+        subscription.payment_behaviour(),
+        PaymentBehaviour::ErrorIfIncomplete
+    );
+}
+
+#[tokio::test]
+async fn quantity_without_a_price_needs_a_single_price() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = multiple(&s.store).await;
+
+    let result = Cashier::scope(s.cashier, subscription.update_quantity(5)).await;
+
+    assert!(matches!(result, Err(Error::PriceRequired)), "{result:?}");
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn incomplete_subscription_cannot_change_its_quantity() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = single(&s.store, 1).await;
+    subscription.stripe_status = SubscriptionStatus::Incomplete;
+
+    let result = Cashier::scope(s.cashier, async {
+        (
+            subscription.update_quantity(5).await,
+            subscription.increment_quantity_for("price_1", 1).await,
+        )
+    })
+    .await;
+
+    for result in [result.0, result.1] {
+        assert!(
+            matches!(
+                result,
+                Err(Error::SubscriptionUpdateFailure {
+                    reason: SubscriptionUpdateFailureReason::Incomplete,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn update_quantity_for_changes_one_item() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscription_items/si_2")
+            .form_urlencoded_tuple("quantity", "5")
+            .form_urlencoded_tuple("payment_behavior", "default_incomplete")
+            .form_urlencoded_tuple("proration_behavior", "create_prorations");
+        then.status(200).body(
+            StripeItem::new("si_2", "price_2", Some(5))
+                .json("sub_1")
+                .to_string(),
+        );
+    });
+    retrieve(&s.server, "active", &[]);
+    let mut subscription = multiple(&s.store).await;
+
+    Cashier::scope(s.cashier, subscription.update_quantity_for("price_2", 5))
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(
+        subscription.find_item_or_fail("price_2").unwrap().quantity,
+        Some(5)
+    );
+    assert_eq!(
+        subscription.find_item_or_fail("price_1").unwrap().quantity,
+        Some(1)
+    );
+    assert_eq!(subscription.quantity, None);
+    let stored = reload(&s.store).await;
+    assert_eq!(
+        stored.find_item_or_fail("price_2").unwrap().quantity,
+        Some(5)
+    );
+}
+
+#[tokio::test]
+async fn item_changes_update_both_the_item_and_its_subscription() {
+    let s = setup().await;
+    s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscription_items/si_1")
+            .form_urlencoded_tuple("quantity", "4");
+        then.status(200).body(
+            StripeItem::new("si_1", "price_1", Some(4))
+                .json("sub_1")
+                .to_string(),
+        );
+    });
+    retrieve(&s.server, "past_due", &[]);
+    let mut subscription = single(&s.store, 1).await;
+    subscription.ignore_incomplete_payments();
+    let mut item = subscription.items[0].clone();
+
+    Cashier::scope(s.cashier, item.increment_quantity(&mut subscription, 3))
+        .await
+        .unwrap();
+
+    assert_eq!(item.quantity, Some(4));
+    assert_eq!(subscription.items[0].quantity, Some(4));
+    assert_eq!(subscription.quantity, Some(4));
+    assert_eq!(subscription.stripe_status, SubscriptionStatus::PastDue);
+    let stored = reload(&s.store).await;
+    assert_eq!(stored.quantity, Some(4));
+    assert_eq!(stored.stripe_status, SubscriptionStatus::PastDue);
+}
+
+#[tokio::test]
+async fn item_decrement_never_goes_below_one() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscription_items/si_2")
+            .form_urlencoded_tuple("quantity", "1");
+        then.status(200).body(
+            StripeItem::new("si_2", "price_2", Some(1))
+                .json("sub_1")
+                .to_string(),
+        );
+    });
+    retrieve(&s.server, "active", &[]);
+    let mut subscription = multiple(&s.store).await;
+
+    Cashier::scope(s.cashier, subscription.decrement_quantity_for("price_2", 3))
+        .await
+        .unwrap();
+
+    update.assert();
+}
+
+#[tokio::test]
+async fn unknown_price_is_reported_before_any_request() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = multiple(&s.store).await;
+
+    let result = Cashier::scope(s.cashier, subscription.update_quantity_for("price_9", 2)).await;
+
+    assert!(
+        matches!(&result, Err(Error::SubscriptionItemNotFound(price)) if price == "price_9"),
+        "{result:?}"
+    );
+    any.assert_calls(0);
+}

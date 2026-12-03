@@ -22,6 +22,14 @@ pub(crate) fn subscription_path(stripe_id: &str) -> Result<String> {
     ))
 }
 
+/// The request path of a Stripe subscription item.
+pub(crate) fn item_path(stripe_id: &str) -> Result<String> {
+    Ok(format!(
+        "/subscription_items/{}",
+        path::id("subscription item", stripe_id)?
+    ))
+}
+
 /// Options with only an `expand` list.
 pub(crate) fn expand(entries: &[&str]) -> Options {
     let mut options = Options::new();
@@ -48,6 +56,18 @@ pub(crate) async fn update(
     options: &Options,
 ) -> Result<Box<stripe_shared::Subscription>> {
     let path = subscription_path(stripe_id)?;
+    Ok(Box::new(
+        Box::pin(cashier.request(StripeMethod::Post, &path, options)).await?,
+    ))
+}
+
+/// Updates a Stripe subscription item.
+pub(crate) async fn update_item(
+    cashier: &Cashier,
+    stripe_id: &str,
+    options: &Options,
+) -> Result<Box<StripeItem>> {
+    let path = item_path(stripe_id)?;
     Ok(Box::new(
         Box::pin(cashier.request(StripeMethod::Post, &path, options)).await?,
     ))

@@ -86,5 +86,9 @@ required-features = ["test-support"]
 name = "manages_subscriptions"
 required-features = ["test-support"]
 
+[[test]]
+name = "subscription_operations"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

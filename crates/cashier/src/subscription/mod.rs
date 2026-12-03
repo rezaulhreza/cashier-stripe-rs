@@ -3,6 +3,7 @@
 mod behaviour;
 mod builder;
 mod item;
+mod operations;
 pub(crate) mod remote;
 
 use chrono::{DateTime, Utc};
@@ -60,6 +61,10 @@ pub struct Subscription {
     pub updated_at: Option<DateTime<Utc>>,
     /// The items: one for each price.
     pub items: Vec<SubscriptionItem>,
+    /// How Stripe prorates the next change.
+    proration_behaviour: ProrationBehaviour,
+    /// What Stripe does when the payment for the next change fails.
+    payment_behaviour: PaymentBehaviour,
     /// Whether the next change confirms or reports an incomplete payment.
     confirm_incomplete_payment: bool,
     /// The options of the next payment confirmation.
@@ -87,8 +92,21 @@ impl Subscription {
                 .into_iter()
                 .map(SubscriptionItem::from)
                 .collect(),
+            proration_behaviour: ProrationBehaviour::default(),
+            payment_behaviour: PaymentBehaviour::default(),
             confirm_incomplete_payment: true,
             payment_confirmation_options: Options::new(),
+        }
+    }
+
+    /// Replaces the item with the same `id`.
+    pub(crate) fn replace_item(&mut self, item: &SubscriptionItem) {
+        if let Some(existing) = self
+            .items
+            .iter_mut()
+            .find(|existing| existing.id == item.id)
+        {
+            existing.clone_from(item);
         }
     }
 
