@@ -5,6 +5,10 @@ description = "A sqlx-backed store for cashier-stripe-rs, for Postgres, MySQL an
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/cashier-stripe-rs-sqlx"
+readme = "../../README.md"
 keywords = ["stripe", "billing", "sqlx", "postgres", "mysql"]
 categories = ["database", "web-programming"]
 

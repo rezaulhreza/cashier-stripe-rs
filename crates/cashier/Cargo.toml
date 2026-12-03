@@ -5,6 +5,10 @@ description = "A framework-agnostic Rust library for Stripe billing."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/cashier-stripe-rs"
+readme = "../../README.md"
 keywords = ["stripe", "billing", "subscriptions", "payments"]
 categories = ["api-bindings", "web-programming"]
 

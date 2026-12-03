@@ -6,6 +6,8 @@ resolver = "3"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
+repository = "https://github.com/rezaulhreza/cashier-stripe-rs"
+homepage = "https://github.com/rezaulhreza/cashier-stripe-rs"
 
 [workspace.dependencies]
 cashier-stripe-rs = { path = "crates/cashier", version = "0.1.0", default-features = false }

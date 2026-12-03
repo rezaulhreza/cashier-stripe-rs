@@ -10,7 +10,7 @@ let url = user.billing_portal_url(None, Options::new()).await?;
 
 ## Status
 
-Early and not yet on crates.io. This release covers Stripe customers:
+Early release. Version 0.1 covers Stripe customers:
 
 - create, update, sync and fetch the Stripe customer of any model
 - billing portal links
@@ -23,8 +23,8 @@ Subscriptions, webhooks, payment methods, invoices and checkout come next.
 
 ```toml
 [dependencies]
-cashier-stripe-rs = { git = "https://github.com/rezaulhreza/cashier-stripe-rs" }
-cashier-stripe-rs-sqlx = { git = "https://github.com/rezaulhreza/cashier-stripe-rs", features = ["postgres"] }
+cashier-stripe-rs = "0.1"
+cashier-stripe-rs-sqlx = { version = "0.1", features = ["postgres"] }
 ```
 
 The library is imported as `cashier`. Rust 1.94 or newer is required.
