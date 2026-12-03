@@ -90,6 +90,22 @@ pub enum StoreError {
     #[error("no billable with ID {0}")]
     BillableNotFound(BillableId),
 
+    /// A table or column name is not a safe SQL identifier. The payload names
+    /// the rejected value.
+    #[error("invalid store identifier: {0}")]
+    InvalidIdentifier(String),
+
+    /// The type of a billable key does not match the key type the store is
+    /// set up for. The store rejects the key before it runs a query. The
+    /// payload names both types, for example `"integer"` and `"UUID"`.
+    #[error("billable key type {actual} does not match the store key type {expected}")]
+    KeyTypeMismatch {
+        /// The key type the store expects.
+        expected: &'static str,
+        /// The key type of the billable key that the caller passed.
+        actual: &'static str,
+    },
+
     /// The storage backend failed, for example a lost database connection.
     #[error("store backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -140,7 +156,9 @@ pub trait Store: Send + Sync + fmt::Debug + 'static {
     /// # Errors
     ///
     /// Returns [`StoreError::BillableNotFound`] when no billable has the key,
-    /// and [`StoreError::Backend`] when the storage backend fails.
+    /// [`StoreError::KeyTypeMismatch`] when a store that is set up for one key
+    /// type receives another, and [`StoreError::Backend`] when the storage
+    /// backend fails.
     async fn set_billable_stripe_id(
         &self,
         id: &BillableId,
@@ -176,6 +194,22 @@ mod tests {
         assert_eq!(
             StoreError::BillableNotFound(BillableId::Int(99)).to_string(),
             "no billable with ID 99"
+        );
+        assert_eq!(
+            StoreError::InvalidIdentifier("users; drop table x".to_owned()).to_string(),
+            "invalid store identifier: users; drop table x"
+        );
+    }
+
+    #[test]
+    fn key_type_mismatch_names_both_types() {
+        let error = StoreError::KeyTypeMismatch {
+            expected: "UUID",
+            actual: "integer",
+        };
+        assert_eq!(
+            error.to_string(),
+            "billable key type integer does not match the store key type UUID"
         );
     }
 

@@ -52,6 +52,8 @@
 //! [`CashierConfig::from_env`] reads `STRIPE_SECRET` and the other variables
 //! that [`CashierConfig::from_lookup`] lists. [`store::MemoryStore`] keeps
 //! the Stripe customer IDs in memory and loses them when the process stops.
+//! For a real database, use the `cashier-stripe-rs-sqlx` crate,
+//! which stores them in Postgres, MySQL or SQLite.
 //!
 //! [`Cashier::init`] sets one instance for the whole process. To use another
 //! instance, for example in a test, run the code inside [`Cashier::scope`].

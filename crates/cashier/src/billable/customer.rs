@@ -69,7 +69,7 @@ use crate::path;
 /// }
 ///
 /// # async fn run() -> Result<()> {
-/// // `MemoryStore` keeps IDs in memory.
+/// // `MemoryStore` keeps IDs in memory. An application uses the sqlx store crate.
 /// let store = MemoryStore::default();
 /// store.insert_billable(1);
 /// Cashier::init(CashierConfig::from_env()?, store)?;

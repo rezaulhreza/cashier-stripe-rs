@@ -1,0 +1,42 @@
+[package]
+name = "cashier-stripe-rs-sqlx"
+version = "0.1.0"
+description = "A sqlx-backed store for cashier-stripe-rs, for Postgres, MySQL and SQLite."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords = ["stripe", "billing", "sqlx", "postgres", "mysql"]
+categories = ["database", "web-programming"]
+
+[lib]
+name = "cashier_sqlx"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["native-tls"]
+# The TLS backend of the Stripe client in cashier-stripe-rs. They do
+# not change database connections.
+native-tls = ["cashier-stripe-rs/native-tls"]
+rustls = ["cashier-stripe-rs/rustls"]
+
+# Each feature enables one database backend. Enable at least one.
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql"]
+sqlite = ["sqlx/sqlite"]
+
+[dependencies]
+cashier-stripe-rs.workspace = true
+async-trait.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "chrono", "uuid", "migrate", "macros"] }
+
+[dev-dependencies]
+cashier-stripe-rs = { workspace = true, features = ["test-support"] }
+# MySQL 8 authenticates new connections over TLS by default.
+sqlx = { workspace = true, features = ["tls-rustls"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[lints]
+workspace = true

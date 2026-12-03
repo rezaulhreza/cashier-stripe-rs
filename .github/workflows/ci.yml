@@ -31,11 +31,41 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cashier
+          POSTGRES_PASSWORD: cashier
+          POSTGRES_DB: cashier_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cashier"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: cashier
+          MYSQL_DATABASE: cashier_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pcashier"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      CASHIER_TEST_POSTGRES_URL: postgres://cashier:cashier@127.0.0.1:5432/cashier_test
+      CASHIER_TEST_MYSQL_URL: mysql://root:cashier@127.0.0.1:3306/cashier_test
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
+      - run: cargo test -p cashier-stripe-rs-sqlx --all-features --locked -- --include-ignored
 
   msrv:
     runs-on: ubuntu-latest
