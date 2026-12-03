@@ -534,7 +534,7 @@ struct PortalSession {
 
 /// Returns the Stripe customer ID of `billable`, or an error when it has none
 /// or the ID is blank, `.` or `..`.
-fn customer_id<B: Billable>(billable: &B) -> Result<&str> {
+pub(crate) fn customer_id<B: Billable>(billable: &B) -> Result<&str> {
     billable
         .stripe_id()
         .filter(|id| !id.trim().is_empty() && !matches!(*id, "." | ".."))
@@ -544,7 +544,7 @@ fn customer_id<B: Billable>(billable: &B) -> Result<&str> {
 }
 
 /// The request path of the Stripe customer of `billable`.
-fn customer_path<B: Billable>(billable: &B) -> Result<String> {
+pub(crate) fn customer_path<B: Billable>(billable: &B) -> Result<String> {
     Ok(format!(
         "/customers/{}",
         path::segment(customer_id(billable)?)

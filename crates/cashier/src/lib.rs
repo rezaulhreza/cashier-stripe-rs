@@ -113,7 +113,7 @@ mod subscription;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub use billable::{Address, Billable, ManagesCustomer};
+pub use billable::{Address, Billable, ManagesCustomer, ManagesPaymentMethods};
 pub use cashier::{Cashier, RequestOptions};
 /// Derives [`Billable`](trait@Billable) from the field names of a struct.
 ///
