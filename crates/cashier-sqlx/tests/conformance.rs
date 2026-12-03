@@ -19,10 +19,14 @@
     reason = "some helpers serve only one backend, and a build can enable fewer backends"
 )]
 
-use cashier::store::{BillableId, Store, StoreError};
+use cashier::store::{
+    BillableId, NewSubscription, Store, StoreError, SubscriptionQuery, SubscriptionScope,
+};
+use cashier::stripe_shared::SubscriptionStatus;
 use cashier::testing::store_conformance;
+use cashier_sqlx::chrono_tz::Europe::London;
 use cashier_sqlx::{KeyType, SqlxStore};
-use sqlx::types::chrono::{NaiveDate, NaiveDateTime};
+use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
 /// A row for `subscriptions` that sets every column.
 const SUBSCRIPTION_ROW: &str = "insert into subscriptions \
@@ -563,7 +567,10 @@ async fn builder_rejects_unsafe_identifiers() {
     for name in bad_names {
         let table = SqlxStore::sqlite(pool.clone()).billable_table(name).build();
         let key = SqlxStore::sqlite(pool.clone()).billable_key(name).build();
-        for result in [table, key] {
+        let foreign_key = SqlxStore::sqlite(pool.clone())
+            .billable_foreign_key(name)
+            .build();
+        for result in [table, key, foreign_key] {
             assert!(
                 matches!(&result, Err(StoreError::InvalidIdentifier(rejected)) if rejected == name),
                 "{name:?} was not rejected: {result:?}"
@@ -924,4 +931,218 @@ async fn misspelled_key_column_is_a_backend_error() {
         matches!(result, Err(StoreError::Backend(_))),
         "a column that does not exist was not reported: {result:?}"
     );
+}
+
+/// A subscription for billable 1 with the given trial end and no items.
+fn subscription_with_trial(
+    billable: BillableId,
+    trial_ends_at: Option<DateTime<Utc>>,
+) -> NewSubscription {
+    NewSubscription {
+        billable_id: billable,
+        type_: "default".to_owned(),
+        stripe_id: "sub_1".to_owned(),
+        stripe_status: SubscriptionStatus::Active,
+        stripe_price: None,
+        quantity: None,
+        trial_ends_at,
+        ends_at: None,
+        items: Vec::new(),
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn timestamps_are_written_in_the_store_time_zone() {
+    let pool = sqlite::migrated_pool("id integer primary key").await;
+    let store = SqlxStore::sqlite(pool.clone())
+        .timezone(London)
+        .build()
+        .unwrap();
+    let noon_utc = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+
+    store
+        .insert_subscription(&subscription_with_trial(BillableId::Int(1), Some(noon_utc)))
+        .await
+        .unwrap();
+
+    let stored: NaiveDateTime = sqlx::query_scalar("select trial_ends_at from subscriptions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        NaiveDate::from_ymd_opt(2026, 7, 1)
+            .unwrap()
+            .and_hms_opt(13, 0, 0)
+            .unwrap()
+    );
+    let found = store
+        .find_subscription_by_stripe_id("sub_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.trial_ends_at, Some(noon_utc));
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn ambiguous_local_time_reads_as_the_earlier_instant() {
+    let pool = sqlite::migrated_pool("id integer primary key").await;
+    let store = SqlxStore::sqlite(pool.clone())
+        .timezone(London)
+        .build()
+        .unwrap();
+    // Clocks in London go back from 02:00 BST to 01:00 GMT on 25 October
+    // 2026, so 01:30 happens twice: at 00:30 UTC and at 01:30 UTC.
+    sqlx::query(
+        "insert into subscriptions (user_id, type, stripe_id, stripe_status, trial_ends_at) \
+         values (1, 'default', 'sub_1', 'active', '2026-10-25 01:30:00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let found = store
+        .find_subscription_by_stripe_id("sub_1")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        found.trial_ends_at,
+        Some(Utc.with_ymd_and_hms(2026, 10, 25, 0, 30, 0).unwrap())
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn scopes_compare_in_the_store_time_zone() {
+    let pool = sqlite::migrated_pool("id integer primary key").await;
+    let store = SqlxStore::sqlite(pool.clone())
+        .timezone(London)
+        .build()
+        .unwrap();
+    let trial_end = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+    store
+        .insert_subscription(&subscription_with_trial(
+            BillableId::Int(1),
+            Some(trial_end),
+        ))
+        .await
+        .unwrap();
+
+    // 12:30 UTC is 13:30 in London, after the trial end of 13:00 local time.
+    let after = SubscriptionQuery::new()
+        .scope(SubscriptionScope::OnTrial)
+        .now(trial_end + chrono::Duration::minutes(30));
+    let before = SubscriptionQuery::new()
+        .scope(SubscriptionScope::OnTrial)
+        .now(trial_end - chrono::Duration::minutes(30));
+
+    assert_eq!(store.subscriptions(&after).await.unwrap().len(), 0);
+    assert_eq!(store.subscriptions(&before).await.unwrap().len(), 1);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn custom_foreign_key_column() {
+    let pool = sqlite::migrated_pool("id integer primary key").await;
+    sqlx::query("alter table subscriptions rename column user_id to account_id")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = SqlxStore::sqlite(pool.clone())
+        .billable_foreign_key("account_id")
+        .build()
+        .unwrap();
+
+    store
+        .insert_subscription(&subscription_with_trial(BillableId::Int(7), None))
+        .await
+        .unwrap();
+
+    let stored: i64 = sqlx::query_scalar("select account_id from subscriptions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 7);
+    let found = store
+        .subscriptions(&SubscriptionQuery::new().billable(BillableId::Int(7)))
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].billable_id, BillableId::Int(7));
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "needs CASHIER_TEST_POSTGRES_URL"]
+async fn postgres_uuid_billable_key_with_uuid_foreign_key() {
+    let (pool, schema) = postgres::migrated_pool("id uuid primary key").await;
+    sqlx::query("alter table subscriptions alter column user_id type uuid using null")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let user = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    let store = SqlxStore::postgres(pool.clone())
+        .billable_key_type(KeyType::Uuid)
+        .build()
+        .unwrap();
+
+    store
+        .insert_subscription(&subscription_with_trial(BillableId::Uuid(user), None))
+        .await
+        .unwrap();
+
+    let mine = store
+        .subscriptions(&SubscriptionQuery::new().billable(BillableId::Uuid(user)))
+        .await
+        .unwrap();
+    let theirs = store
+        .subscriptions(&SubscriptionQuery::new().billable(BillableId::Uuid(other)))
+        .await
+        .unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].billable_id, BillableId::Uuid(user));
+    assert_eq!(theirs.len(), 0);
+    postgres::drop_schema(pool, &schema).await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+#[ignore = "needs CASHIER_TEST_MYSQL_URL"]
+async fn mysql_timestamps_are_written_in_the_store_time_zone() {
+    let (pool, database) = mysql::migrated_pool("id bigint unsigned primary key").await;
+    let store = SqlxStore::mysql(pool.clone())
+        .timezone(London)
+        .build()
+        .unwrap();
+    let noon_utc = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+
+    store
+        .insert_subscription(&subscription_with_trial(BillableId::Int(1), Some(noon_utc)))
+        .await
+        .unwrap();
+
+    let stored: NaiveDateTime =
+        sqlx::query_scalar("select cast(trial_ends_at as datetime) from subscriptions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        NaiveDate::from_ymd_opt(2026, 7, 1)
+            .unwrap()
+            .and_hms_opt(13, 0, 0)
+            .unwrap()
+    );
+    let found = store
+        .find_subscription_by_stripe_id("sub_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.trial_ends_at, Some(noon_utc));
+    mysql::drop_database(pool, &database).await;
 }

@@ -43,7 +43,7 @@
 //! The migrations alter a table named `users`, and `subscriptions.user_id` is
 //! an integer column. An application with a differently named billable table,
 //! or with UUID or string billable keys, writes its own migration for those
-//! columns and tables.
+//! columns and tables, or changes the column type after the migrations run.
 //!
 //! # Example
 //!
@@ -69,10 +69,22 @@
 //! type. MySQL and SQLite compare a UUID billable key as its hyphenated text,
 //! for example in a `char(36)` column.
 //!
+//! The foreign key column `subscriptions.user_id` holds the same key. For UUID
+//! billable keys, change its type to `uuid` on Postgres or `char(36)` on MySQL
+//! and SQLite, and call [`SqlxStoreBuilder::billable_foreign_key`] when the
+//! column has another name.
+//!
 //! The store rejects a [`BillableId`] of another type than the configured one
 //! with [`StoreError::KeyTypeMismatch`], before it runs a query. A loose
 //! comparison, such as an integer against a text column, could otherwise
 //! change several rows.
+//!
+//! # Time zone
+//!
+//! The timestamp columns have no time zone. The store writes and reads them
+//! as local times in UTC by default. When another application writes the same
+//! tables in its own zone, set that zone with
+//! [`SqlxStoreBuilder::timezone`].
 //!
 //! # TLS
 //!
@@ -123,6 +135,10 @@ mod time;
 
 use sql::{Dialect, Queries, Value, validate_identifier};
 use time::{from_naive, to_naive, to_naive_exact};
+
+/// The `chrono-tz` crate, for the zone that [`SqlxStoreBuilder::timezone`]
+/// takes.
+pub use chrono_tz;
 
 /// The type of the billable key, the primary key of the billable table.
 ///
@@ -441,8 +457,8 @@ fn quantity_from(quantity: Option<i64>) -> Result<Option<u64>, StoreError> {
 ///
 /// Cloning the store clones the pool handle, so clones share connections.
 ///
-/// The `Debug` output shows the database kind and the table and column names.
-/// It does not show the connection URL.
+/// The `Debug` output shows the database kind, the table and column names
+/// and the time zone. It does not show the connection URL.
 ///
 /// # Existing databases
 ///
@@ -506,6 +522,8 @@ impl fmt::Debug for SqlxStore {
             .field("billable_table", &self.settings.table)
             .field("billable_key", &self.settings.key)
             .field("billable_key_type", &self.settings.key_type)
+            .field("billable_foreign_key", &self.settings.foreign_key)
+            .field("timezone", &self.settings.timezone)
             .finish_non_exhaustive()
     }
 }
@@ -1051,8 +1069,9 @@ impl Store for SqlxStore {
 ///
 /// Get a builder from `SqlxStore::postgres`, `SqlxStore::mysql` or
 /// `SqlxStore::sqlite`. The defaults match the migrations of this crate:
-/// the table `users` and the billable key column `id` with integer billable
-/// keys.
+/// the table `users`, the billable key column `id` with integer billable
+/// keys, the foreign key column `subscriptions.user_id`, and timestamps in
+/// UTC.
 ///
 /// The `Debug` output does not show the connection URL.
 #[derive(Debug)]
@@ -1088,6 +1107,43 @@ impl SqlxStoreBuilder {
     #[must_use]
     pub fn billable_key_type(mut self, key_type: KeyType) -> Self {
         self.settings.key_type = key_type;
+        self
+    }
+
+    /// Sets the name of the column of `subscriptions` that holds the billable
+    /// key. The default is `user_id`.
+    ///
+    /// The column must have the type of the billable key: for example `uuid`
+    /// on Postgres, or `char(36)` on MySQL, for UUID billable keys.
+    #[must_use]
+    pub fn billable_foreign_key(mut self, name: impl Into<String>) -> Self {
+        self.settings.foreign_key = name.into();
+        self
+    }
+
+    /// Sets the time zone of the timestamp columns. The default is UTC.
+    ///
+    /// The columns hold timestamps without time zone. The store writes each
+    /// instant as its local time in this zone and reads each value back as a
+    /// local time in this zone. Use the zone of any other application that
+    /// writes the same tables.
+    ///
+    /// A local time that occurs twice, when clocks go back, reads as the
+    /// earlier instant. A local time that does not occur, when clocks go
+    /// forward, reads as the instant at which the gap ends.
+    ///
+    /// ```
+    /// # #[cfg(feature = "sqlite")]
+    /// # async fn run(pool: sqlx::SqlitePool) -> Result<(), cashier::store::StoreError> {
+    /// use cashier_sqlx::{SqlxStore, chrono_tz::Europe::London};
+    ///
+    /// let store = SqlxStore::sqlite(pool).timezone(London).build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn timezone(mut self, timezone: Tz) -> Self {
+        self.settings.timezone = timezone;
         self
     }
 
