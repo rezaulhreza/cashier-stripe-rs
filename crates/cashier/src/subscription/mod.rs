@@ -6,6 +6,7 @@ mod cancellation;
 mod item;
 mod operations;
 pub(crate) mod remote;
+mod trials;
 
 use chrono::{DateTime, Utc};
 use stripe_client_core::StripeMethod;
@@ -66,6 +67,8 @@ pub struct Subscription {
     proration_behaviour: ProrationBehaviour,
     /// What Stripe does when the payment for the next change fails.
     payment_behaviour: PaymentBehaviour,
+    /// Whether the next swap resets the billing cycle to now.
+    anchor_billing_cycle_now: bool,
     /// Whether the next change confirms or reports an incomplete payment.
     confirm_incomplete_payment: bool,
     /// The options of the next payment confirmation.
@@ -95,6 +98,7 @@ impl Subscription {
                 .collect(),
             proration_behaviour: ProrationBehaviour::default(),
             payment_behaviour: PaymentBehaviour::default(),
+            anchor_billing_cycle_now: false,
             confirm_incomplete_payment: true,
             payment_confirmation_options: Options::new(),
         }

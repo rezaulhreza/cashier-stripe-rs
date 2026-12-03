@@ -293,7 +293,9 @@ impl Subscription {
     /// [`PaymentBehaviour::PendingIfIncomplete`]), and `options`. The trial
     /// end is kept while the subscription is on trial and is `now`
     /// otherwise; call [`skip_trial`](Subscription::skip_trial) first to end
-    /// the trial. Then stores the status, the price, the quantity and the
+    /// the trial. After
+    /// [`anchor_billing_cycle_now`](Subscription::anchor_billing_cycle_now),
+    /// `billing_cycle_anchor=now` is sent too. Then stores the status, the price, the quantity and the
     /// items, and clears `ends_at`.
     ///
     /// # Errors
@@ -363,7 +365,7 @@ impl Subscription {
             payload.insert("cancel_at_period_end", false);
         }
         let mut payload = options.merged_over(payload);
-        self.apply_trial_end(&mut payload);
+        self.apply_trial_and_anchor(&mut payload);
         let stripe = remote::update(&cashier, &self.stripe_id, &payload).await?;
 
         let (stripe_price, quantity) = remote::single_price(&stripe);
@@ -594,8 +596,12 @@ impl Subscription {
         self
     }
 
-    /// Sets the trial end of a change: kept while on trial, `now` otherwise.
-    fn apply_trial_end(&self, payload: &mut Options) {
+    /// Sets the trial end of a change (kept while on trial, `now`
+    /// otherwise) and the billing cycle anchor when one was asked for.
+    fn apply_trial_and_anchor(&self, payload: &mut Options) {
+        if self.anchor_billing_cycle_now {
+            payload.insert("billing_cycle_anchor", "now");
+        }
         match self.trial_ends_at {
             Some(trial_end) if self.on_trial() => {
                 payload.insert("trial_end", trial_end.timestamp())

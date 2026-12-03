@@ -1158,3 +1158,307 @@ async fn mark_as_canceled_changes_only_the_store() {
         SubscriptionStatus::Canceled
     );
 }
+
+fn one(quantity: u64) -> [StripeItem; 1] {
+    [StripeItem::new("si_1", "price_1", Some(quantity))]
+}
+
+#[tokio::test]
+async fn end_trial_sends_now_and_clears_the_trial() {
+    let s = setup().await;
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("trial_end", "now")
+            .form_urlencoded_tuple("proration_behavior", "create_prorations");
+        then.status(200)
+            .body(subscription_json("sub_1", "active", &one(1)));
+    });
+    let mut subscription = single(&s.store, 1).await;
+    subscription.trial_ends_at = Some(chrono::Utc::now() + chrono::Duration::days(10));
+
+    Cashier::scope(s.cashier, subscription.end_trial())
+        .await
+        .unwrap();
+
+    update.assert();
+    assert_eq!(subscription.trial_ends_at, None);
+    assert_eq!(reload(&s.store).await.trial_ends_at, None);
+}
+
+#[tokio::test]
+async fn end_trial_without_a_trial_sends_nothing() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, subscription.end_trial())
+        .await
+        .unwrap();
+
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn extend_trial_sends_and_stores_the_new_end() {
+    let s = setup().await;
+    let trial_end = chrono::Utc::now() + chrono::Duration::days(1);
+    let trial_end = chrono::DateTime::from_timestamp(trial_end.timestamp(), 0).unwrap();
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("trial_end", trial_end.timestamp().to_string())
+            .form_urlencoded_tuple("proration_behavior", "none");
+        then.status(200)
+            .body(subscription_json("sub_1", "trialing", &one(1)));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, async {
+        subscription.no_prorate().extend_trial(trial_end).await
+    })
+    .await
+    .unwrap();
+
+    update.assert();
+    assert_eq!(subscription.trial_ends_at, Some(trial_end));
+    assert_eq!(reload(&s.store).await.trial_ends_at, Some(trial_end));
+}
+
+#[tokio::test]
+async fn extending_a_trial_needs_a_date_in_the_future() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = single(&s.store, 1).await;
+    let yesterday = chrono::Utc::now() - chrono::Duration::days(1);
+
+    let result = Cashier::scope(s.cashier, subscription.extend_trial(yesterday)).await;
+
+    assert!(
+        matches!(result, Err(Error::TrialEndInPast(at)) if at == yesterday),
+        "{result:?}"
+    );
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn anchor_billing_cycle_now_is_sent_with_the_swap() {
+    let s = setup().await;
+    current_items(&s.server, &one(1));
+    let update = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("billing_cycle_anchor", "now");
+        then.status(200).body(subscription_json(
+            "sub_1",
+            "active",
+            &[StripeItem::new("si_2", "price_2", Some(1))],
+        ));
+    });
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, async {
+        subscription
+            .anchor_billing_cycle_now()
+            .swap("price_2")
+            .await
+    })
+    .await
+    .unwrap();
+
+    update.assert();
+}
+
+#[tokio::test]
+async fn sync_stripe_status_stores_the_status() {
+    let s = setup().await;
+    retrieve(&s.server, "past_due", &one(1));
+    let mut subscription = single(&s.store, 1).await;
+
+    Cashier::scope(s.cashier, subscription.sync_stripe_status())
+        .await
+        .unwrap();
+
+    assert!(subscription.past_due());
+    assert!(reload(&s.store).await.past_due());
+}
+
+#[tokio::test]
+async fn pending_reads_the_pending_update() {
+    let s = setup().await;
+    let mut body = support::subscription_value("sub_1", "active", &one(1));
+    body["pending_update"] = serde_json::json!({ "expires_at": 1_800_000_000 });
+    s.server.mock(|when, then| {
+        when.method(GET).path("/v1/subscriptions/sub_1");
+        then.status(200).body(body.to_string());
+    });
+    let subscription = single(&s.store, 1).await;
+
+    let pending = Cashier::scope(s.cashier, subscription.pending())
+        .await
+        .unwrap();
+
+    assert!(pending);
+}
+
+#[tokio::test]
+async fn current_period_spans_the_items() {
+    let s = setup().await;
+    retrieve(
+        &s.server,
+        "active",
+        &[
+            StripeItem {
+                period_start: 1_700_000_100,
+                period_end: 1_702_000_000,
+                ..StripeItem::new("si_1", "price_1", Some(1))
+            },
+            StripeItem {
+                period_start: 1_700_000_000,
+                period_end: 1_703_000_000,
+                ..StripeItem::new("si_2", "price_2", Some(1))
+            },
+        ],
+    );
+    let subscription = multiple(&s.store).await;
+
+    let (start, end) = Cashier::scope(s.cashier, async {
+        (
+            subscription.current_period_start().await.unwrap(),
+            subscription.current_period_end().await.unwrap(),
+        )
+    })
+    .await;
+
+    assert_eq!(start, chrono::DateTime::from_timestamp(1_700_000_000, 0));
+    assert_eq!(end, chrono::DateTime::from_timestamp(1_703_000_000, 0));
+}
+
+/// A billable with tax rates for `price_1` only.
+struct Taxed;
+
+impl Billable for Taxed {
+    fn billable_id(&self) -> BillableId {
+        BillableId::Int(1)
+    }
+
+    fn stripe_id(&self) -> Option<&str> {
+        Some("cus_123")
+    }
+
+    fn set_stripe_id(&mut self, _stripe_id: Option<String>) {}
+
+    fn tax_rates(&self) -> Vec<String> {
+        vec!["txr_1".to_owned()]
+    }
+
+    fn price_tax_rates(&self) -> std::collections::HashMap<String, Vec<String>> {
+        std::collections::HashMap::from([("price_1".to_owned(), vec!["txr_2".to_owned()])])
+    }
+}
+
+#[tokio::test]
+async fn sync_tax_rates_sends_rates_and_clears_missing_ones() {
+    let s = setup().await;
+    let subscription_rates = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscriptions/sub_1")
+            .form_urlencoded_tuple("default_tax_rates[0]", "txr_1")
+            .form_urlencoded_tuple("proration_behavior", "create_prorations");
+        then.status(200)
+            .body(subscription_json("sub_1", "active", &one(1)));
+    });
+    let first = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscription_items/si_1")
+            .form_urlencoded_tuple("tax_rates[0]", "txr_2");
+        then.status(200).body(
+            StripeItem::new("si_1", "price_1", Some(1))
+                .json("sub_1")
+                .to_string(),
+        );
+    });
+    let second = s.server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/subscription_items/si_2")
+            .form_urlencoded_tuple("tax_rates", "");
+        then.status(200).body(
+            StripeItem::new("si_2", "price_2", Some(1))
+                .json("sub_1")
+                .to_string(),
+        );
+    });
+    let subscription = multiple(&s.store).await;
+
+    Cashier::scope(s.cashier, subscription.sync_tax_rates(&Taxed))
+        .await
+        .unwrap();
+
+    subscription_rates.assert();
+    first.assert();
+    second.assert();
+}
+
+#[tokio::test]
+async fn item_reads_use_the_stripe_item_and_the_subscription() {
+    let s = setup().await;
+    s.server.mock(|when, then| {
+        when.method(GET).path("/v1/subscription_items/si_1");
+        then.status(200).body(
+            StripeItem {
+                period_end: 1_705_000_000,
+                ..StripeItem::new("si_1", "price_1", Some(1))
+            }
+            .json("sub_1")
+            .to_string(),
+        );
+    });
+    let mut subscription = single(&s.store, 1).await;
+    subscription.trial_ends_at = Some(chrono::Utc::now() + chrono::Duration::days(1));
+    let item = subscription.items[0].clone();
+
+    let end = Cashier::scope(s.cashier, item.current_period_end())
+        .await
+        .unwrap();
+
+    assert_eq!(end, chrono::DateTime::from_timestamp(1_705_000_000, 0));
+    assert!(item.on_trial(&subscription));
+    assert!(!item.on_grace_period(&subscription));
+}
+
+#[tokio::test]
+async fn blank_stripe_ids_are_rejected_before_any_request() {
+    let s = setup().await;
+    let any = no_requests(&s.server);
+    let mut subscription = single(&s.store, 1).await;
+    subscription.stripe_id = "..".to_owned();
+
+    let result = Cashier::scope(s.cashier, subscription.as_stripe_subscription(&[])).await;
+
+    assert!(
+        matches!(&result, Err(Error::InvalidId { kind: "subscription", id }) if id == ".."),
+        "{result:?}"
+    );
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn only_a_missing_object_is_reported_as_not_found() {
+    let s = setup().await;
+    s.server.mock(|when, then| {
+        when.method(GET).path("/v1/subscriptions/sub_1");
+        then.status(429)
+            .body(r#"{"error":{"type":"invalid_request_error","message":"Too many requests"}}"#);
+    });
+    let subscription = single(&s.store, 1).await;
+
+    let result = Cashier::scope(s.cashier, subscription.pending()).await;
+
+    assert!(
+        matches!(
+            result,
+            Err(Error::Stripe(cashier::stripe::StripeError::Stripe(_, 429)))
+        ),
+        "{result:?}"
+    );
+}
