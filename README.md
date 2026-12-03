@@ -3,6 +3,10 @@
 Stripe billing for Rust apps, with a small, readable API that works in any
 framework: Axum, Actix Web, Laravel Rust or a plain Tokio service.
 
+- Crate: https://crates.io/crates/cashier-stripe-rs
+- Database store: https://crates.io/crates/cashier-stripe-rs-sqlx
+- API docs: https://docs.rs/cashier-stripe-rs
+
 ```rust
 user.create_as_stripe_customer(Options::new()).await?;
 let url = user.billing_portal_url(None, Options::new()).await?;
