@@ -27,12 +27,15 @@ Early release. It covers:
   cancellation and resumption, stored in your database
 - Stripe webhooks that keep the database in step with Stripe, with hooks
   for your own emails and handlers
-- the default payment method of a customer
+- payment methods, setup intents and the default payment method
+- single charges, refunds and Stripe Checkout
+- invoices with their lines, payments, discounts and taxes
+- coupons and promotion codes
+- the customer balance
+- usage billing with Stripe billing meters
 - billing portal links
 - tax IDs and tax exemption
 - a store for Postgres, MySQL and SQLite, plus an in-memory store for tests
-
-The rest of payment methods, invoices, coupons and checkout come next.
 
 ## Install
 
@@ -152,6 +155,130 @@ subscription.cancel_now(Options::new()).await?;
 
 A generic trial needs no subscription: set `trial_ends_at` on your model and
 check `user.on_generic_trial()`.
+
+## Payment methods
+
+Collect a card with a setup intent and Stripe.js, then make it the default:
+
+```rust
+let intent = user.create_setup_intent(Options::new()).await?;
+// The front end confirms `intent.client_secret` and returns a payment method ID.
+user.update_default_payment_method("pm_123").await?;
+
+user.has_default_payment_method();                   // reads pm_type, no request
+let cards = user.payment_methods(Some("card"), Options::new()).await?;
+user.delete_payment_method("pm_123").await?;
+```
+
+`update_default_payment_method_from_stripe` copies the default from Stripe
+into the `pm_type` and `pm_last_four` columns.
+
+## Single charges
+
+```rust
+let payment = user.charge(1000, "pm_123", Options::new()).await?; // $10.00
+println!("{}", payment.amount());
+
+let payment = user.pay(1000, Options::new()).await?; // the front end confirms it
+user.refund(payment.id(), Options::new()).await?;
+```
+
+A charge that needs 3D Secure returns `Error::IncompletePayment` with the
+payment, so the front end can finish it.
+
+## Invoices
+
+```rust
+user.invoice_for("One-off setup", 4900, Options::new(), Options::new()).await?;
+
+for invoice in user.invoices(Options::new()).await? {
+    println!("{} {}", invoice.date(), invoice.total());
+}
+
+let invoice = user.find_invoice_or_fail("in_123").await?;
+let upcoming = user.upcoming_invoice(Options::new()).await?;
+```
+
+`find_invoice_or_fail` returns `Error::NotOwned` for an invoice of another
+customer and `Error::NotFound` for a missing one: answer them with 403 and
+404. An `Invoice` gives the totals, balances, discounts, taxes and lines
+that an invoice page shows. PDF invoices come in a later release.
+
+## Coupons and promotion codes
+
+```rust
+user.new_subscription("default", "price_monthly")
+    .with_coupon("launch")
+    .create(Some("pm_123"))
+    .await?;
+
+user.apply_promotion_code("promo_123").await?; // the primary subscription
+if let Some(code) = user.find_active_promotion_code("WELCOME", Options::new()).await? {
+    subscription.apply_promotion_code(code.id()).await?;
+}
+let discount = subscription.discount().await?;
+```
+
+## Taxes
+
+Turn on Stripe Tax with `CashierConfig::builder(..).calculate_taxes()`. New
+subscriptions, invoices and Checkout sessions then ask Stripe to calculate
+tax. Tax rates of your own go in `Billable::tax_rates` and
+`Billable::price_tax_rates`, or in the `tax_rates` option of an invoice
+item.
+
+## Customer balance
+
+```rust
+user.credit_balance(500, Some("Sorry for the outage"), Options::new()).await?;
+println!("{}", user.balance().await?); // "-$5.00", a credit
+let transactions = user.balance_transactions(10, Options::new()).await?;
+```
+
+## Usage billing
+
+Create a billing meter in Stripe and a metered price on it, then report
+usage:
+
+```rust
+let mut subscription = user
+    .new_subscription("default", Vec::<String>::new())
+    .metered_price("price_per_request")
+    .create(Some("pm_123"))
+    .await?;
+
+subscription.report_usage(25, None).await?;
+let usage = subscription.usage_records(Options::new()).await?;
+```
+
+`user.report_meter_event(event_name, quantity, options)` reports usage
+without a subscription.
+
+## Checkout
+
+Send the customer to a Stripe-hosted page:
+
+```rust
+let checkout = user
+    .checkout([("price_tshirt", 2)], opts!({
+        "success_url": "https://example.com/thanks?session={CHECKOUT_SESSION_ID}",
+        "cancel_url": "https://example.com/cart",
+    }), Options::new())
+    .await?;
+// Redirect with 303 See Other to `checkout.url()`.
+
+let checkout = user
+    .new_subscription("default", "price_monthly")
+    .trial_days(14)
+    .allow_promotion_codes()
+    .checkout(Options::new(), Options::new())
+    .await?;
+```
+
+The webhook stores a subscription that a Checkout session creates. Set
+`checkout_return_url` on the configuration to give sessions without URLs a
+place to return to. `CheckoutBuilder` adds a coupon or tax ID collection,
+and `Checkout::guest()` starts a session for a visitor without an account.
 
 ## Webhooks
 

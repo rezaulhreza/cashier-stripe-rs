@@ -3,7 +3,9 @@
 //! Derive or implement [`Billable`](trait@Billable) for your own model. Then
 //! call the methods of [`ManagesCustomer`] to manage its Stripe customer, and
 //! the methods of [`ManagesSubscriptions`] to start and check its
-//! subscriptions.
+//! subscriptions. [`ManagesPaymentMethods`], [`PerformsCharges`],
+//! [`ManagesInvoices`] and [`ManagesUsageBilling`] hold the payment method,
+//! charge, Checkout, invoice and usage methods.
 //!
 //! # Quick start
 //!
