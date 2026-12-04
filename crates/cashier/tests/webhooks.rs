@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cashier::store::{
-    BillableId, BillableRecord, MemoryStore, NewSubscription, NewSubscriptionItem, Store as _,
+    BillableId, BillableRecord, MemoryStore, NewSubscription, NewSubscriptionItem, Store,
     SubscriptionRecord,
 };
 use cashier::stripe_shared::SubscriptionStatus;
@@ -26,7 +26,7 @@ use httpmock::{
     MockServer,
 };
 use serde_json::{Value, json};
-use support::{StripeItem, card_json, payment_intent_json, subscription_json};
+use support::{RacingStore, StripeItem, card_json, payment_intent_json, subscription_json};
 
 const SECRET: &str = "whsec_test";
 
@@ -65,7 +65,7 @@ impl CashierEvents for Recorder {
 /// `api_base`.
 fn cashier(
     api_base: &str,
-    store: MemoryStore,
+    store: impl Store,
     configure: impl FnOnce(CashierConfigBuilder) -> CashierConfigBuilder,
 ) -> Arc<Cashier> {
     let builder = CashierConfig::builder("sk_test_123")
@@ -700,6 +700,36 @@ async fn updated_before_created_inserts_the_subscription() {
     assert_eq!(record.stripe_status, SubscriptionStatus::Active);
     assert_eq!(record.quantity, Some(3));
     assert_eq!(record.items.len(), 1);
+}
+
+#[tokio::test]
+async fn update_that_races_another_insert_updates_the_stored_subscription() {
+    let store = store_with_customer("cus_foo").await;
+    let rival = NewSubscription {
+        billable_id: BillableId::Int(1),
+        type_: "main".to_owned(),
+        stripe_id: "sub_foo".to_owned(),
+        stripe_status: SubscriptionStatus::Incomplete,
+        stripe_price: None,
+        quantity: None,
+        trial_ends_at: None,
+        ends_at: None,
+        items: Vec::new(),
+    };
+    let racing = RacingStore::new(store.clone(), rival);
+    let cashier = cashier(NO_STRIPE, racing, |b| b);
+
+    let response = send(
+        cashier,
+        &event("customer.subscription.updated", subscription_object(3)),
+    )
+    .await;
+
+    assert_eq!(response.status(), 200, "{:?}", response.error());
+    let record = subscription(&store, "sub_foo").await.unwrap();
+    assert_eq!(record.type_, "main");
+    assert_eq!(record.stripe_status, SubscriptionStatus::Active);
+    assert_eq!(record.quantity, Some(3));
 }
 
 #[tokio::test]

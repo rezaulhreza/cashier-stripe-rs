@@ -454,3 +454,135 @@ pub fn invoice_item_json(id: &str, customer: &str, amount: i64) -> String {
 pub fn list_json(url: &str, data: &[serde_json::Value]) -> String {
     serde_json::json!({ "object": "list", "data": data, "has_more": false, "url": url }).to_string()
 }
+
+/// A store in which another writer stores `rival` right after the first
+/// lookup of its Stripe ID misses, as a webhook running at the same time as
+/// the subscription builder does.
+#[derive(Debug, Clone)]
+pub struct RacingStore {
+    pub inner: cashier::store::MemoryStore,
+    rival: std::sync::Arc<std::sync::Mutex<Option<cashier::store::NewSubscription>>>,
+}
+
+impl RacingStore {
+    pub fn new(inner: cashier::store::MemoryStore, rival: cashier::store::NewSubscription) -> Self {
+        Self {
+            inner,
+            rival: std::sync::Arc::new(std::sync::Mutex::new(Some(rival))),
+        }
+    }
+}
+
+#[cashier::async_trait]
+impl cashier::store::Store for RacingStore {
+    async fn find_billable_by_stripe_id(
+        &self,
+        stripe_id: &str,
+    ) -> Result<Option<cashier::store::BillableRecord>, cashier::store::StoreError> {
+        self.inner.find_billable_by_stripe_id(stripe_id).await
+    }
+
+    async fn set_billable_stripe_id(
+        &self,
+        id: &BillableId,
+        stripe_id: Option<&str>,
+    ) -> Result<(), cashier::store::StoreError> {
+        self.inner.set_billable_stripe_id(id, stripe_id).await
+    }
+
+    async fn find_billable(
+        &self,
+        id: &BillableId,
+    ) -> Result<Option<cashier::store::BillableRecord>, cashier::store::StoreError> {
+        self.inner.find_billable(id).await
+    }
+
+    async fn set_billable_payment_method(
+        &self,
+        id: &BillableId,
+        pm_type: Option<&str>,
+        pm_last_four: Option<&str>,
+    ) -> Result<(), cashier::store::StoreError> {
+        self.inner
+            .set_billable_payment_method(id, pm_type, pm_last_four)
+            .await
+    }
+
+    async fn set_billable_trial_ends_at(
+        &self,
+        id: &BillableId,
+        trial_ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), cashier::store::StoreError> {
+        self.inner
+            .set_billable_trial_ends_at(id, trial_ends_at)
+            .await
+    }
+
+    async fn insert_subscription(
+        &self,
+        subscription: &cashier::store::NewSubscription,
+    ) -> Result<cashier::store::SubscriptionRecord, cashier::store::StoreError> {
+        self.inner.insert_subscription(subscription).await
+    }
+
+    async fn update_subscription(
+        &self,
+        subscription: &cashier::store::SubscriptionRecord,
+    ) -> Result<(), cashier::store::StoreError> {
+        self.inner.update_subscription(subscription).await
+    }
+
+    async fn delete_subscription(&self, id: i64) -> Result<(), cashier::store::StoreError> {
+        self.inner.delete_subscription(id).await
+    }
+
+    async fn find_subscription_by_stripe_id(
+        &self,
+        stripe_id: &str,
+    ) -> Result<Option<cashier::store::SubscriptionRecord>, cashier::store::StoreError> {
+        let found = self.inner.find_subscription_by_stripe_id(stripe_id).await?;
+        let rival = self
+            .rival
+            .lock()
+            .ok()
+            .and_then(|mut rival| rival.take_if(|rival| rival.stripe_id == stripe_id));
+        if let Some(rival) = rival {
+            self.inner.insert_subscription(&rival).await?;
+        }
+        Ok(found)
+    }
+
+    async fn subscriptions(
+        &self,
+        query: &cashier::store::SubscriptionQuery,
+    ) -> Result<Vec<cashier::store::SubscriptionRecord>, cashier::store::StoreError> {
+        self.inner.subscriptions(query).await
+    }
+
+    async fn upsert_subscription_item(
+        &self,
+        subscription_id: i64,
+        item: &cashier::store::NewSubscriptionItem,
+    ) -> Result<cashier::store::SubscriptionItemRecord, cashier::store::StoreError> {
+        self.inner
+            .upsert_subscription_item(subscription_id, item)
+            .await
+    }
+
+    async fn update_subscription_item(
+        &self,
+        item: &cashier::store::SubscriptionItemRecord,
+    ) -> Result<(), cashier::store::StoreError> {
+        self.inner.update_subscription_item(item).await
+    }
+
+    async fn delete_subscription_items(
+        &self,
+        subscription_id: i64,
+        keep_stripe_ids: &[&str],
+    ) -> Result<(), cashier::store::StoreError> {
+        self.inner
+            .delete_subscription_items(subscription_id, keep_stripe_ids)
+            .await
+    }
+}

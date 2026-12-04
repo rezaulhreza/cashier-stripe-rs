@@ -12,7 +12,8 @@ use crate::options::Options;
 use crate::path;
 use crate::payment::Payment;
 use crate::store::{
-    BillableRecord, NewSubscription, NewSubscriptionItem, SubscriptionQuery, SubscriptionRecord,
+    BillableRecord, NewSubscription, NewSubscriptionItem, StoreError, SubscriptionQuery,
+    SubscriptionRecord,
 };
 use crate::subscription::remote::{self, InvoicePayments};
 use crate::time::{from_stripe, now};
@@ -83,7 +84,7 @@ async fn subscription_created(cashier: &Cashier, data: payload::Subscription) ->
             }
             None => (None, None, Vec::new()),
         };
-        store
+        let inserted = store
             .insert_subscription(&NewSubscription {
                 billable_id: billable.id.clone(),
                 type_: data.type_name(),
@@ -95,7 +96,12 @@ async fn subscription_created(cashier: &Cashier, data: payload::Subscription) ->
                 ends_at: None,
                 items,
             })
-            .await?;
+            .await;
+        match inserted {
+            // The subscription builder stored it first.
+            Ok(_) | Err(StoreError::DuplicateStripeId(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
 
     // A subscription replaces the generic trial of the billable.
@@ -133,7 +139,7 @@ async fn subscription_updated(cashier: &Cashier, data: payload::Subscription) ->
         let stripe_status = data.status.as_deref().map(status).ok_or_else(|| {
             Error::InvalidWebhookPayload(format!("subscription {} has no status", data.id))
         })?;
-        store
+        let inserted = store
             .insert_subscription(&NewSubscription {
                 billable_id: billable.id.clone(),
                 type_: data.type_name(),
@@ -145,7 +151,16 @@ async fn subscription_updated(cashier: &Cashier, data: payload::Subscription) ->
                 ends_at: None,
                 items: Vec::new(),
             })
-            .await?
+            .await;
+        match inserted {
+            Ok(record) => record,
+            // The subscription builder or another delivery stored it first.
+            Err(StoreError::DuplicateStripeId(id)) => store
+                .find_subscription_by_stripe_id(&data.id)
+                .await?
+                .ok_or(StoreError::DuplicateStripeId(id))?,
+            Err(error) => return Err(error.into()),
+        }
     };
 
     let now = now();

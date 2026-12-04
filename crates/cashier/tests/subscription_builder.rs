@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use cashier::prelude::*;
-use cashier::store::{MemoryStore, NewSubscription, Store as _};
+use cashier::store::{MemoryStore, NewSubscription, Store as _, SubscriptionQuery};
 use cashier::stripe_shared::SubscriptionStatus;
 use cashier::testing::fake_cashier;
 use cashier::{Error, IncompletePaymentKind, SubscriptionBuilder, opts};
@@ -23,8 +23,8 @@ use httpmock::{
     Mock, MockServer,
 };
 use support::{
-    StripeItem, card_json, customer_json, customer_with_default_json, latest_payment_json,
-    payment_intent_json, subscription_json,
+    RacingStore, StripeItem, card_json, customer_json, customer_with_default_json,
+    latest_payment_json, payment_intent_json, subscription_json,
 };
 
 #[derive(Billable)]
@@ -159,6 +159,41 @@ async fn create_sends_the_default_payload_and_stores_the_subscription() {
         .unwrap();
     assert_eq!(stored.billable_id, BillableId::Int(1));
     assert_eq!(stored.items.len(), 1);
+}
+
+#[tokio::test]
+async fn create_returns_the_row_a_webhook_stored_first() {
+    let s = setup().await;
+    created(&s.server, "active");
+    let rival = NewSubscription {
+        billable_id: BillableId::Int(1),
+        type_: "default".to_owned(),
+        stripe_id: "sub_1".to_owned(),
+        stripe_status: SubscriptionStatus::Active,
+        stripe_price: Some("price_1".to_owned()),
+        quantity: Some(1),
+        trial_ends_at: None,
+        ends_at: None,
+        items: Vec::new(),
+    };
+    let racing = RacingStore::new(s.store.clone(), rival);
+    let cashier = fake_cashier(&s.server.base_url(), racing);
+    let mut user = user();
+
+    let subscription = Cashier::scope(
+        cashier,
+        SubscriptionBuilder::new(&mut user, "default", "price_1").create(None),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(subscription.stripe_id, "sub_1");
+    let stored = s
+        .store
+        .subscriptions(&SubscriptionQuery::new())
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
 }
 
 #[tokio::test]

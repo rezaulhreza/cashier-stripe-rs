@@ -15,7 +15,7 @@ use crate::cashier::Cashier;
 use crate::checkout::{Checkout, CheckoutBuilder, merge_deep};
 use crate::error::{Error, Result};
 use crate::options::Options;
-use crate::store::NewSubscription;
+use crate::store::{NewSubscription, StoreError};
 use crate::time::now;
 
 /// One or more Stripe price IDs.
@@ -718,7 +718,17 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
             ends_at: None,
             items: remote::new_items(cashier, stripe).await?,
         };
-        let record = cashier.store().insert_subscription(&new).await?;
-        Ok(Subscription::from_record(record))
+        match cashier.store().insert_subscription(&new).await {
+            Ok(record) => Ok(Subscription::from_record(record)),
+            // The `customer.subscription.created` webhook can store the
+            // subscription between the check above and this insert.
+            Err(StoreError::DuplicateStripeId(id)) => cashier
+                .store()
+                .find_subscription_by_stripe_id(stripe.id.as_str())
+                .await?
+                .map(Subscription::from_record)
+                .ok_or_else(|| StoreError::DuplicateStripeId(id).into()),
+            Err(error) => Err(error.into()),
+        }
     }
 }
