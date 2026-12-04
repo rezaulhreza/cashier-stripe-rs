@@ -20,14 +20,17 @@ use crate::subscription::remote::expand;
 /// to the step that [`Payment::client_secret`] lets the front end complete.
 #[derive(Debug, Clone)]
 pub struct Payment {
-    intent: PaymentIntent,
+    /// Boxed, so futures that hold or return a payment stay small.
+    intent: Box<PaymentIntent>,
 }
 
 impl Payment {
     /// Wraps a Stripe payment intent.
     #[must_use]
     pub fn new(intent: PaymentIntent) -> Self {
-        Self { intent }
+        Self {
+            intent: Box::new(intent),
+        }
     }
 
     /// The ID of the payment intent, for example `"pi_123"`.
@@ -185,7 +188,7 @@ impl Payment {
             "/payment_intents/{}",
             path::id("payment intent", self.id())?
         );
-        self.intent = Box::pin(Cashier::current()?.request(
+        *self.intent = Box::pin(Cashier::current()?.request(
             StripeMethod::Get,
             &path,
             &expand(expand_entries),
