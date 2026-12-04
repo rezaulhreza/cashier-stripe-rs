@@ -156,7 +156,7 @@ pub async fn store_conformance<S: Store>(store: &S, insert_billable: impl AsyncF
 
     set(store, &first, Some("cus_1")).await;
     let Some(record) = find(store, "cus_1").await else {
-        panic!("store did not find a billable by the Stripe customer ID that was just set");
+        panic!("store did not find a billable by the Stripe customer ID that was set before");
     };
     assert!(
         record.id == first,
