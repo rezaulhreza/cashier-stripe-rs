@@ -134,6 +134,15 @@ pub enum Error {
         customer: String,
     },
 
+    /// The Stripe object does not exist.
+    #[error("no {kind} with ID {id}")]
+    NotFound {
+        /// What the object is, for example `"invoice"`.
+        kind: &'static str,
+        /// The ID that was looked up.
+        id: String,
+    },
+
     /// A discount or promotion code has no coupon. The payload is its ID.
     #[error("{0} has no coupon")]
     NoCoupon(String),

@@ -29,6 +29,7 @@ test-support = []
 
 [dependencies]
 async-stripe.workspace = true
+async-stripe-billing.workspace = true
 async-stripe-client-core.workspace = true
 async-stripe-shared.workspace = true
 async-stripe-types.workspace = true
@@ -106,4 +107,8 @@ required-features = ["test-support"]
 
 [[test]]
 name = "discounts"
+required-features = ["test-support"]
+
+[[test]]
+name = "invoices"
 required-features = ["test-support"]

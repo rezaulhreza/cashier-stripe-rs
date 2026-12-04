@@ -341,3 +341,116 @@ pub fn new_subscription(
         }],
     }
 }
+
+/// A Stripe invoice of `customer`. `id` is `None` for an upcoming invoice.
+pub fn invoice_value(id: Option<&str>, customer: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({
+        "object": "invoice",
+        "id": id,
+        "customer": customer,
+        "status": status,
+        "amount_due": 0,
+        "amount_overpaid": 0,
+        "amount_paid": 0,
+        "amount_remaining": 0,
+        "amount_shipping": 0,
+        "attempt_count": 0,
+        "attempted": false,
+        "automatic_tax": { "enabled": false },
+        "collection_method": "charge_automatically",
+        "created": 1_700_000_000,
+        "currency": "usd",
+        "default_tax_rates": [],
+        "discounts": [],
+        "issuer": { "type": "self" },
+        "lines": { "object": "list", "data": [], "has_more": false, "url": "/v1/invoices/lines" },
+        "livemode": false,
+        "payment_settings": {},
+        "period_end": 1_700_000_000,
+        "period_start": 1_700_000_000,
+        "post_payment_credit_notes_amount": 0,
+        "pre_payment_credit_notes_amount": 0,
+        "starting_balance": 0,
+        "status_transitions": {},
+        "subtotal": 0,
+        "total": 0,
+    })
+}
+
+/// A Stripe tax rate.
+pub fn tax_rate_value(id: &str, percentage: f64, inclusive: bool) -> serde_json::Value {
+    serde_json::json!({
+        "object": "tax_rate",
+        "id": id,
+        "active": true,
+        "created": 1_700_000_000,
+        "display_name": "VAT",
+        "inclusive": inclusive,
+        "livemode": false,
+        "percentage": percentage,
+    })
+}
+
+/// A tax amount of an invoice or line, from `tax_rate` (an ID or an object).
+pub fn tax_value(
+    amount: i64,
+    tax_rate: serde_json::Value,
+    behavior: &str,
+    taxable_amount: i64,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "amount": amount,
+        "tax_behavior": behavior,
+        "taxability_reason": "standard_rated",
+        "taxable_amount": taxable_amount,
+        "type": "tax_rate_details",
+        "tax_rate_details": {},
+    });
+    value["tax_rate_details"]["tax_rate"] = tax_rate;
+    value
+}
+
+/// A Stripe invoice line item from an invoice item.
+pub fn line_value(id: &str, amount: i64) -> serde_json::Value {
+    serde_json::json!({
+        "object": "line_item",
+        "id": id,
+        "amount": amount,
+        "currency": "usd",
+        "discountable": true,
+        "discounts": [],
+        "livemode": false,
+        "metadata": {},
+        "period": { "start": 1_700_000_000, "end": 1_702_592_000 },
+        "subtotal": amount,
+        "quantity": 1,
+        "parent": {
+            "type": "invoice_item_details",
+            "invoice_item_details": { "invoice_item": format!("ii_{id}"), "proration": false },
+        },
+    })
+}
+
+/// A Stripe invoice item of `customer`.
+pub fn invoice_item_json(id: &str, customer: &str, amount: i64) -> String {
+    serde_json::json!({
+        "object": "invoiceitem",
+        "id": id,
+        "amount": amount,
+        "currency": "usd",
+        "customer": customer,
+        "date": 1_700_000_000,
+        "discountable": true,
+        "livemode": false,
+        "period": { "start": 1_700_000_000, "end": 1_700_000_000 },
+        "proration": false,
+        "quantity": 1,
+        "quantity_decimal": "1",
+    })
+    .to_string()
+}
+
+/// A Stripe list object.
+pub fn list_json(url: &str, data: &[serde_json::Value]) -> String {
+    serde_json::json!({ "object": "list", "data": data, "has_more": false, "url": url }).to_string()
+}

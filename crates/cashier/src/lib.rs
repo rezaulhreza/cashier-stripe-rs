@@ -147,6 +147,7 @@ mod config;
 mod discount;
 mod error;
 mod events;
+mod invoice;
 pub mod money;
 mod options;
 mod path;
@@ -161,8 +162,8 @@ mod time;
 pub mod webhook;
 
 pub use billable::{
-    Address, Billable, ManagesCustomer, ManagesPaymentMethods, ManagesSubscriptions,
-    PerformsCharges,
+    Address, Billable, ManagesCustomer, ManagesInvoices, ManagesPaymentMethods,
+    ManagesSubscriptions, PerformsCharges,
 };
 pub use cashier::{Cashier, RequestOptions};
 /// Derives [`Billable`](trait@Billable) from the field names of a struct.
@@ -174,6 +175,7 @@ pub use config::{CashierConfig, CashierConfigBuilder};
 pub use discount::{Coupon, Discount, PromotionCode};
 pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
 pub use events::CashierEvents;
+pub use invoice::{Invoice, InvoiceLineItem, InvoicePayment, Tax};
 pub use options::Options;
 pub use payment::Payment;
 pub use payment_method::{DefaultPaymentMethod, PaymentMethod};
@@ -189,6 +191,7 @@ pub use async_trait::async_trait;
 /// The `miniserde` crate. The response type `T` of [`Cashier::request`] must
 /// implement `miniserde::Deserialize`.
 pub use miniserde;
+pub use stripe_billing;
 pub use stripe_client_core::StripeMethod;
 pub use stripe_shared;
 pub use stripe_types;

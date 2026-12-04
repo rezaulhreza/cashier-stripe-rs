@@ -3,6 +3,7 @@
 mod charges;
 mod customer;
 mod discounts;
+mod invoices;
 mod payment_methods;
 mod subscriptions;
 mod tax_ids;
@@ -14,6 +15,7 @@ use chrono::{DateTime, Utc};
 pub use charges::PerformsCharges;
 pub use customer::ManagesCustomer;
 pub(crate) use customer::customer_id;
+pub use invoices::ManagesInvoices;
 pub use payment_methods::ManagesPaymentMethods;
 pub(crate) use payment_methods::sync_default_payment_method;
 pub use subscriptions::ManagesSubscriptions;

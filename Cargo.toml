@@ -23,6 +23,7 @@ tokio = "1"
 miniserde = "0.1"
 serde_qs = "1.1.3"
 async-stripe = { version = "=1.0.0-rc.10", default-features = false }
+async-stripe-billing = { version = "=1.0.0-rc.10", default-features = false }
 async-stripe-client-core = "=1.0.0-rc.10"
 async-stripe-shared = "=1.0.0-rc.10"
 async-stripe-types = "=1.0.0-rc.10"

@@ -318,6 +318,34 @@ impl Subscription {
         }
         self.guard_against_incomplete()?;
         let cashier = Cashier::current()?;
+        let payload = self.swap_payload(&cashier, prices, options).await?;
+        let stripe = remote::update(&cashier, &self.stripe_id, &payload).await?;
+
+        let (stripe_price, quantity) = remote::single_price(&stripe);
+        let mut next = self.clone();
+        next.stripe_status = stripe.status.clone();
+        next.stripe_price = stripe_price;
+        next.quantity = quantity;
+        next.ends_at = None;
+        next.write(&cashier).await?;
+        next.items = sync_items(&cashier, next.id, &stripe.items.data).await?;
+        *self = next;
+        Box::pin(self.handle_payment_failure(&cashier, None)).await
+    }
+
+    /// The parameters of `POST /subscriptions/{id}` for a swap to `prices`,
+    /// with `options` over them. Fetches the Stripe subscription to delete
+    /// the items whose price is not in `prices`.
+    pub(crate) async fn swap_payload(
+        &self,
+        cashier: &Cashier,
+        prices: Vec<(String, Options)>,
+        options: Options,
+    ) -> Result<Options> {
+        if prices.is_empty() {
+            return Err(Error::NoPrices);
+        }
+        self.guard_against_incomplete()?;
 
         let single_swap = self.has_single_price() && prices.len() == 1;
         let mut items: Vec<(String, Options)> = prices
@@ -334,7 +362,7 @@ impl Subscription {
             })
             .collect();
 
-        let current = remote::retrieve(&cashier, &self.stripe_id, &[]).await?;
+        let current = remote::retrieve(cashier, &self.stripe_id, &[]).await?;
         let flexible = remote::is_flexible(&current);
         for stripe_item in &current.items.data {
             let price = stripe_item.price.id.as_str();
@@ -366,18 +394,7 @@ impl Subscription {
         }
         let mut payload = options.merged_over(payload);
         self.apply_trial_and_anchor(&mut payload);
-        let stripe = remote::update(&cashier, &self.stripe_id, &payload).await?;
-
-        let (stripe_price, quantity) = remote::single_price(&stripe);
-        let mut next = self.clone();
-        next.stripe_status = stripe.status.clone();
-        next.stripe_price = stripe_price;
-        next.quantity = quantity;
-        next.ends_at = None;
-        next.write(&cashier).await?;
-        next.items = sync_items(&cashier, next.id, &stripe.items.data).await?;
-        *self = next;
-        Box::pin(self.handle_payment_failure(&cashier, None)).await
+        Ok(payload)
     }
 
     /// Swaps the prices like [`swap`](Subscription::swap) and invoices the

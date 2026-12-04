@@ -4,6 +4,7 @@ mod behaviour;
 mod builder;
 mod cancellation;
 mod discounts;
+mod invoices;
 mod item;
 mod operations;
 pub(crate) mod remote;

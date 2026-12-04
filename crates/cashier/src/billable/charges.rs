@@ -2,7 +2,6 @@
 
 use std::future::Future;
 
-use serde_json::Value;
 use stripe_client_core::StripeMethod;
 use stripe_shared::{PaymentIntent, Refund};
 
@@ -206,10 +205,8 @@ impl<T: Billable> PerformsCharges for T {
 
 /// The currency of `billable`: its preferred currency, or else the currency
 /// from the configuration.
-pub(super) fn preferred_currency<B: Billable + ?Sized>(billable: &B, cashier: &Cashier) -> Value {
-    Value::String(
-        billable
-            .preferred_currency()
-            .unwrap_or_else(|| cashier.config().currency().to_owned()),
-    )
+pub(super) fn preferred_currency<B: Billable + ?Sized>(billable: &B, cashier: &Cashier) -> String {
+    billable
+        .preferred_currency()
+        .unwrap_or_else(|| cashier.config().currency().to_owned())
 }
