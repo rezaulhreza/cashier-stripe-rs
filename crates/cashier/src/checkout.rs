@@ -251,7 +251,10 @@ impl CheckoutBuilder {
     /// - `mode` is `payment` unless the options set it.
     /// - `customer` is the Stripe customer of the billable.
     /// - With tax ID collection, `billing_address_collection` is `required`
-    ///   unless the options set it, and `customer_update[name]` is `auto`.
+    ///   and `customer_update[address]` is `auto` unless the options set
+    ///   them, and `customer_update[name]` is `auto`. Stripe needs the
+    ///   address of the Stripe customer to collect tax IDs, and saves the
+    ///   collected address on it.
     /// - A subscription session sets
     ///   `subscription_data[metadata][is_on_session_checkout]`, and a payment
     ///   session that creates an invoice sets the same flag on the invoice
@@ -340,6 +343,13 @@ async fn create_session(
         .is_some_and(is_truthy);
     if data.contains_key("customer") && collects_tax_ids {
         data.insert_default("billing_address_collection", "required");
+        let sets_address = data
+            .get("customer_update")
+            .and_then(|update| update.get("address"))
+            .is_some();
+        if !sets_address {
+            set_path(&mut data, &["customer_update", "address"], "auto".into());
+        }
         set_path(&mut data, &["customer_update", "name"], "auto".into());
     }
 

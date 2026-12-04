@@ -220,6 +220,35 @@ async fn tax_id_collection_asks_for_the_billing_address_and_the_name() {
 }
 
 #[tokio::test]
+async fn tax_id_collection_saves_the_collected_address() {
+    let server = MockServer::start_async().await;
+    mock_customer(&server);
+    let create = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/checkout/sessions")
+            .form_urlencoded_tuple("customer_update[address]", "auto")
+            .form_urlencoded_tuple("customer_update[name]", "auto");
+        then.status(200)
+            .body(session_json("cs_1", "payment", false));
+    });
+    let mut user = User::with_stripe_id("cus_123");
+
+    Cashier::scope(
+        cashier(&server),
+        CheckoutBuilder::new().collect_tax_ids().create_for(
+            &mut user,
+            "price_1",
+            Options::new(),
+            Options::new(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    create.assert();
+}
+
+#[tokio::test]
 async fn billing_address_collection_of_the_options_is_kept() {
     let server = MockServer::start_async().await;
     mock_customer(&server);
