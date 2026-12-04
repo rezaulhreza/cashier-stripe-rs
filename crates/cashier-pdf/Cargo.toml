@@ -1,6 +1,6 @@
 [package]
 name = "cashier-stripe-rs-pdf"
-version = "0.1.0"
+version = "1.0.0"
 description = "PDF invoices for cashier-stripe-rs, written in pure Rust."
 edition.workspace = true
 rust-version.workspace = true

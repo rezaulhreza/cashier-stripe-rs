@@ -1,6 +1,6 @@
 [package]
 name = "cashier-stripe-rs-macros"
-version = "0.1.0"
+version = "1.0.0"
 description = "The Billable derive macro of cashier-stripe-rs."
 edition.workspace = true
 rust-version.workspace = true

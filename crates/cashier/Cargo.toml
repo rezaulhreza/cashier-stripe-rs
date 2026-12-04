@@ -1,6 +1,6 @@
 [package]
 name = "cashier-stripe-rs"
-version = "0.1.0"
+version = "1.0.0"
 description = "A framework-agnostic Rust library for Stripe billing."
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/cashier-stripe-rs"
 readme = "../../README.md"
-keywords = ["stripe", "billing", "subscriptions", "payments"]
+keywords = ["stripe", "billing", "subscriptions", "payments", "webhooks"]
 categories = ["api-bindings", "web-programming"]
 
 [lib]

@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "cashier-stripe-rs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-stripe",
  "async-stripe-billing",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "cashier-stripe-rs-macros"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "cashier-stripe-rs-pdf"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cashier-stripe-rs",
  "chrono",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "cashier-stripe-rs-sqlx"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "cashier-stripe-rs",

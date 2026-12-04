@@ -1,6 +1,6 @@
 [package]
 name = "cashier-stripe-rs-sqlx"
-version = "0.1.0"
+version = "1.0.0"
 description = "A sqlx-backed store for cashier-stripe-rs, for Postgres, MySQL and SQLite."
 edition.workspace = true
 rust-version.workspace = true
