@@ -161,6 +161,7 @@ mod options;
 mod path;
 mod payment;
 mod payment_method;
+pub mod payment_page;
 pub mod prelude;
 pub mod store;
 mod subscription;

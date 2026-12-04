@@ -177,6 +177,11 @@ pub enum Error {
     #[error("webhook handler failed")]
     WebhookHandler(#[source] Box<dyn std::error::Error + Send + Sync>),
 
+    /// The `redirect` value of the payment page is refused. The payload says
+    /// why.
+    #[error(transparent)]
+    Redirect(#[from] crate::payment_page::RedirectError),
+
     /// A request option holds an idempotency key that Stripe would reject.
     /// The source says why: the key is empty or longer than 255 characters.
     #[error("invalid idempotency key")]
