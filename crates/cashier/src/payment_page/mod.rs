@@ -168,10 +168,7 @@ impl PaymentPage {
 
         let path = format!("/payment_intents/{}", path::id("payment intent", id)?);
         let mut params = Options::new();
-        params.insert(
-            "expand".to_owned(),
-            serde_json::json!(["customer", "payment_method"]),
-        );
+        params.insert("expand", serde_json::json!(["customer", "payment_method"]));
         let intent =
             match Box::pin(cashier.request::<PaymentIntent>(StripeMethod::Get, &path, &params))
                 .await
