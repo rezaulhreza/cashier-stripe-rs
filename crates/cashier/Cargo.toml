@@ -26,6 +26,9 @@ rustls = ["async-stripe/rustls-tls-webpki-roots", "async-stripe/rustls-ring"]
 # Exposes `cashier::testing`: the conformance suite for `Store` implementations
 # and `fake_cashier` for testing code that uses `Cashier`.
 test-support = []
+# Builds the `cashier-stripe-webhook` command, which creates the Stripe
+# webhook endpoint.
+cli = ["tokio/rt", "tokio/time", "tokio/net"]
 
 [dependencies]
 async-stripe.workspace = true
@@ -54,6 +57,11 @@ httpmock.workspace = true
 trybuild.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+
+[[bin]]
+name = "cashier-stripe-webhook"
+path = "src/bin/cashier-stripe-webhook.rs"
+required-features = ["cli"]
 
 [[test]]
 name = "memory_store"
