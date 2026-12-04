@@ -99,3 +99,7 @@ required-features = ["test-support"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "charges"
+required-features = ["test-support"]

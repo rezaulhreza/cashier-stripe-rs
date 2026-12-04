@@ -43,6 +43,11 @@ impl Options {
         self.0.insert(key.into(), value.into())
     }
 
+    /// Removes `key` and returns its value, if any.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        self.0.remove(key)
+    }
+
     /// Sets `key` to `value` only when `key` is not set.
     pub fn insert_default(&mut self, key: impl Into<String>, value: impl Into<Value>) {
         self.0.entry(key.into()).or_insert_with(|| value.into());

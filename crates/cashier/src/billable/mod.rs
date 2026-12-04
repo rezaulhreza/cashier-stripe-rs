@@ -1,5 +1,6 @@
 //! The billable: the model in your application that pays through Stripe.
 
+mod charges;
 mod customer;
 mod payment_methods;
 mod subscriptions;
@@ -9,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 
+pub use charges::PerformsCharges;
 pub use customer::ManagesCustomer;
 pub(crate) use customer::customer_id;
 pub use payment_methods::ManagesPaymentMethods;

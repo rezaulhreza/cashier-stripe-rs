@@ -124,6 +124,18 @@ pub fn format_amount(
     format!("{sign}{prefix}{whole}{separator}{digits}")
 }
 
+/// Formats `amount` in `currency` with the formatter of the current
+/// [`Cashier`](crate::Cashier), or with [`format_amount`] and the `en` locale
+/// when there is none.
+pub(crate) fn display(amount: i64, currency: &str) -> String {
+    match crate::Cashier::current() {
+        Ok(cashier) => {
+            cashier.format_amount(amount, Some(currency), None, &FormatOptions::default())
+        }
+        Err(_) => format_amount(amount, currency, "en", &FormatOptions::default()),
+    }
+}
+
 fn group_thousands(value: u64) -> String {
     let raw = value.to_string();
     let mut reversed = String::with_capacity(raw.len() + raw.len() / 3);

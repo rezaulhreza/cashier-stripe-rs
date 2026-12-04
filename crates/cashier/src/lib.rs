@@ -161,6 +161,7 @@ pub mod webhook;
 
 pub use billable::{
     Address, Billable, ManagesCustomer, ManagesPaymentMethods, ManagesSubscriptions,
+    PerformsCharges,
 };
 pub use cashier::{Cashier, RequestOptions};
 /// Derives [`Billable`](trait@Billable) from the field names of a struct.

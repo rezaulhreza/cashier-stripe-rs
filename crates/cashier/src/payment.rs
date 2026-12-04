@@ -1,19 +1,23 @@
-//! A Stripe payment intent with the checks that subscriptions need.
+//! A Stripe payment intent with the checks that charges and subscriptions
+//! need.
 
 use stripe_client_core::StripeMethod;
 use stripe_shared::{PaymentIntent, PaymentIntentStatus};
 
 use crate::cashier::Cashier;
 use crate::error::{Error, IncompletePaymentKind, Result};
+use crate::money;
 use crate::options::Options;
 use crate::path;
+use crate::store::BillableRecord;
+use crate::subscription::remote::expand;
 
 /// A payment: one Stripe payment intent.
 ///
-/// [`Error::IncompletePayment`] carries a `Payment` when a subscription
-/// payment needs more from the customer. Read its status with the predicates,
-/// and send the customer to the step that [`Payment::client_secret`] lets the
-/// front end complete.
+/// [`PerformsCharges`](crate::PerformsCharges) returns it, and
+/// [`Error::IncompletePayment`] carries one when a payment needs more from
+/// the customer. Read its status with the predicates, and send the customer
+/// to the step that [`Payment::client_secret`] lets the front end complete.
 #[derive(Debug, Clone)]
 pub struct Payment {
     intent: PaymentIntent,
@@ -30,6 +34,22 @@ impl Payment {
     #[must_use]
     pub fn id(&self) -> &str {
         self.intent.id.as_str()
+    }
+
+    /// The amount, formatted in the currency of the payment intent, for
+    /// example `"$10.00"`.
+    ///
+    /// Uses the formatter of [`Cashier::format_amount`].
+    #[must_use]
+    pub fn amount(&self) -> String {
+        money::display(self.raw_amount(), &self.intent.currency.to_string())
+    }
+
+    /// The amount in the smallest unit of the currency, for example `1000`
+    /// for $10.00.
+    #[must_use]
+    pub fn raw_amount(&self) -> i64 {
+        self.intent.amount
     }
 
     /// The status of the payment intent.
@@ -124,13 +144,81 @@ impl Payment {
     /// `.` or `..`, and [`Error::Stripe`] when Stripe fails, for example when
     /// the card is declined. The payment stays unchanged on an error.
     pub async fn confirm(&mut self, options: Options) -> Result<()> {
+        self.post("confirm", &options).await
+    }
+
+    /// Captures the amount that the payment intent holds, and keeps the
+    /// captured intent.
+    ///
+    /// Sends `POST /payment_intents/{id}/capture` with `options`, for example
+    /// an `amount_to_capture`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`confirm`](Payment::confirm).
+    pub async fn capture(&mut self, options: Options) -> Result<()> {
+        self.post("capture", &options).await
+    }
+
+    /// Cancels the payment intent and keeps the cancelled intent.
+    ///
+    /// Sends `POST /payment_intents/{id}/cancel` with `options`, for example
+    /// a `cancellation_reason`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`confirm`](Payment::confirm).
+    pub async fn cancel(&mut self, options: Options) -> Result<()> {
+        self.post("cancel", &options).await
+    }
+
+    /// Fetches the payment intent again, with the fields in `expand`
+    /// expanded, and keeps it.
+    ///
+    /// Sends `GET /payment_intents/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`confirm`](Payment::confirm).
+    pub async fn refresh(&mut self, expand_entries: &[&str]) -> Result<()> {
         let path = format!(
-            "/payment_intents/{}/confirm",
+            "/payment_intents/{}",
             path::id("payment intent", self.id())?
         );
-        self.intent = Cashier::current()?
-            .request(StripeMethod::Post, &path, &options)
-            .await?;
+        self.intent = Box::pin(Cashier::current()?.request(
+            StripeMethod::Get,
+            &path,
+            &expand(expand_entries),
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// The billable whose Stripe customer made the payment, read from the
+    /// store, or `None` when the payment intent has no Stripe customer or no
+    /// billable has its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotInitialised`] when there is no [`Cashier`] for the
+    /// current code, and [`Error::Store`] when the store fails.
+    pub async fn customer(&self) -> Result<Option<BillableRecord>> {
+        let Some(customer) = &self.intent.customer else {
+            return Ok(None);
+        };
+        Cashier::current()?
+            .find_billable(customer.id().as_str())
+            .await
+    }
+
+    /// Sends `POST /payment_intents/{id}/{action}` and keeps the result.
+    async fn post(&mut self, action: &str, options: &Options) -> Result<()> {
+        let path = format!(
+            "/payment_intents/{}/{action}",
+            path::id("payment intent", self.id())?
+        );
+        self.intent =
+            Box::pin(Cashier::current()?.request(StripeMethod::Post, &path, options)).await?;
         Ok(())
     }
 
