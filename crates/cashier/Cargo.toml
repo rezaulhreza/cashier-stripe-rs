@@ -99,6 +99,10 @@ required-features = ["test-support"]
 name = "webhooks"
 required-features = ["test-support"]
 
+[[test]]
+name = "webhook_endpoint"
+required-features = ["test-support"]
+
 [lints]
 workspace = true
 

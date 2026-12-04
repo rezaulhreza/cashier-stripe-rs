@@ -34,6 +34,7 @@
 //! # }
 //! ```
 
+mod endpoint;
 mod handlers;
 mod payload;
 mod signature;
@@ -44,6 +45,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+pub use endpoint::{
+    CreatedWebhookEndpoint, DEFAULT_EVENTS, WebhookEndpointOptions, create_endpoint,
+};
 #[cfg(feature = "test-support")]
 pub(crate) use signature::signer;
 pub use signature::{WebhookSignatureError, verify_signature};
