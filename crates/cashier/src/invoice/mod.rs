@@ -104,8 +104,9 @@ impl Owner {
 ///
 /// An upcoming invoice from
 /// [`upcoming_invoice`](crate::ManagesInvoices::upcoming_invoice) is a
-/// preview with no ID: the methods that change an invoice return
-/// [`Error::InvalidId`] for it.
+/// preview: [`is_upcoming`](Invoice::is_upcoming) is `true`, Stripe gives it
+/// an ID that starts with `upcoming_`, and the methods that change an
+/// invoice return [`Error::InvalidId`] for it.
 #[derive(Debug, Clone)]
 pub struct Invoice {
     owner: BillableId,
@@ -152,7 +153,14 @@ impl Invoice {
         })
     }
 
-    /// The ID of the invoice, or `None` for an upcoming invoice.
+    /// Whether the invoice is a preview of the next invoice, from
+    /// [`upcoming_invoice`](crate::ManagesInvoices::upcoming_invoice).
+    #[must_use]
+    pub fn is_upcoming(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// The ID of the invoice. Stripe sends none for some previews.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.stripe
@@ -498,7 +506,7 @@ impl Invoice {
     /// the current code, [`Error::InvalidOptions`] when `expand` in `options`
     /// is not a list, and [`Error::Stripe`] when Stripe fails.
     pub async fn invoice_line_items(&self, options: Options) -> Result<Vec<InvoiceLineItem>> {
-        let Some(id) = self.id() else {
+        let Some(id) = self.id().filter(|_| !self.is_upcoming()) else {
             return Ok(self
                 .stripe
                 .lines
@@ -839,16 +847,18 @@ impl Invoice {
 
     /// The ID, or [`Error::InvalidId`] for an upcoming invoice.
     fn required_id(&self) -> Result<&str> {
-        self.id().ok_or_else(|| Error::InvalidId {
-            kind: "invoice",
-            id: String::new(),
-        })
+        self.id()
+            .filter(|_| !self.is_upcoming())
+            .ok_or_else(|| Error::InvalidId {
+                kind: "invoice",
+                id: self.id().unwrap_or_default().to_owned(),
+            })
     }
 
     /// Fetches the invoice, or the preview again, with `expand_entries`.
     async fn fetch(&self, expand_entries: &[&str]) -> Result<Box<stripe_shared::Invoice>> {
         let cashier = Cashier::current()?;
-        let invoice = if let (Some(preview), None) = (&self.preview, self.id()) {
+        let invoice = if let Some(preview) = &self.preview {
             let mut options = preview.clone();
             options.insert("customer", self.customer.as_str());
             options.insert("expand", expand_entries);
@@ -1117,6 +1127,10 @@ pub(crate) async fn upcoming(
             .next()
         {
             options.insert("subscription", active.stripe_id);
+        } else {
+            // Stripe previews only a subscription, a schedule or invoice
+            // items, so there is nothing to preview.
+            return Ok(None);
         }
     }
     match Box::pin(cashier.request::<stripe_shared::Invoice>(

@@ -142,7 +142,8 @@ pub trait ManagesInvoices: Billable {
     /// customer and the automatic tax setting. Without a `subscription`,
     /// `subscription_details`, `schedule`, `schedule_details` or
     /// `invoice_items` in `options`, the newest active subscription in the
-    /// store is previewed. Returns `None` without a Stripe customer, and when
+    /// store is previewed; without one, `None` returns and nothing is sent.
+    /// Returns `None` without a Stripe customer, and when
     /// Stripe answers that there is nothing to preview: status 404 with an
     /// `invalid_request_error`, or the error code `invoice_upcoming_none`.
     ///

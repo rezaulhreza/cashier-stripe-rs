@@ -823,7 +823,7 @@ async fn upcoming_invoice_previews_the_active_subscription() {
         .unwrap();
 
     preview.assert();
-    assert_eq!(invoice.id(), None);
+    assert!(invoice.is_upcoming());
 }
 
 #[tokio::test]
@@ -868,15 +868,68 @@ async fn upcoming_invoice_is_none_when_stripe_has_nothing_to_preview() {
         );
     });
 
-    let invoice = Cashier::scope(cashier.clone(), customer().upcoming_invoice(Options::new()))
-        .await
-        .unwrap();
+    let invoice = Cashier::scope(
+        cashier.clone(),
+        customer().upcoming_invoice(opts!({ "subscription": "sub_1" })),
+    )
+    .await
+    .unwrap();
     let without_customer = Cashier::scope(cashier, User::ada().upcoming_invoice(Options::new()))
         .await
         .unwrap();
 
     assert!(invoice.is_none());
     assert!(without_customer.is_none());
+}
+
+#[tokio::test]
+async fn upcoming_invoice_without_anything_to_preview_sends_nothing() {
+    let server = MockServer::start_async().await;
+    let (_, cashier) = setup(&server);
+    let any = server.mock(|when, then| {
+        when.any_request();
+        then.status(500);
+    });
+
+    let invoice = Cashier::scope(cashier, customer().upcoming_invoice(Options::new()))
+        .await
+        .unwrap();
+
+    assert!(invoice.is_none());
+    any.assert_calls(0);
+}
+
+#[tokio::test]
+async fn upcoming_invoice_with_an_id_is_still_a_preview() {
+    let server = MockServer::start_async().await;
+    let (_, cashier) = setup(&server);
+    let preview = server.mock(|when, then| {
+        when.method(POST).path("/v1/invoices/create_preview");
+        then.status(200)
+            .body(invoice_value(Some("upcoming_in_1"), "cus_123", "draft").to_string());
+    });
+    let fetch = server.mock(|when, then| {
+        when.method(GET).path("/v1/invoices/upcoming_in_1");
+        then.status(500);
+    });
+    let mut invoice = Cashier::scope(
+        cashier.clone(),
+        customer().upcoming_invoice(opts!({ "subscription": "sub_1" })),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let paid = Cashier::scope(cashier.clone(), invoice.pay(Options::new())).await;
+    let lines = Cashier::scope(cashier.clone(), invoice.invoice_line_items(Options::new())).await;
+    Cashier::scope(cashier, invoice.refresh(&[])).await.unwrap();
+
+    assert!(
+        matches!(paid, Err(Error::InvalidId { kind: "invoice", ref id }) if id == "upcoming_in_1")
+    );
+    assert!(lines.unwrap().is_empty());
+    preview.assert_calls(2);
+    fetch.assert_calls(0);
 }
 
 #[tokio::test]
@@ -890,7 +943,11 @@ async fn upcoming_invoice_returns_other_stripe_errors() {
         );
     });
 
-    let result = Cashier::scope(cashier, customer().upcoming_invoice(Options::new())).await;
+    let result = Cashier::scope(
+        cashier,
+        customer().upcoming_invoice(opts!({ "subscription": "sub_1" })),
+    )
+    .await;
 
     assert!(matches!(result, Err(Error::Stripe(_))));
 }
