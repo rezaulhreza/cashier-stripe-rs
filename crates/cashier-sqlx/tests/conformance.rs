@@ -19,6 +19,8 @@
     reason = "some helpers serve only one backend, and a build can enable fewer backends"
 )]
 
+mod support;
+
 use cashier::store::{
     BillableId, NewSubscription, Store, StoreError, SubscriptionQuery, SubscriptionScope,
 };
@@ -27,6 +29,12 @@ use cashier::testing::store_conformance;
 use cashier_sqlx::chrono_tz::Europe::London;
 use cashier_sqlx::{KeyType, SqlxStore};
 use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+#[cfg(feature = "mysql")]
+use support::mysql;
+#[cfg(feature = "postgres")]
+use support::postgres;
+#[cfg(feature = "sqlite")]
+use support::sqlite;
 
 /// A row for `subscriptions` that sets every column.
 const SUBSCRIPTION_ROW: &str = "insert into subscriptions \
@@ -157,131 +165,6 @@ async fn assert_record_columns(store: &SqlxStore) {
     assert_eq!(record.pm_type.as_deref(), Some("visa"));
     assert_eq!(record.pm_last_four.as_deref(), Some("4242"));
     assert_eq!(record.trial_ends_at, Some(trial_end().and_utc()));
-}
-
-fn unique_name() -> String {
-    format!("cashier_test_{}", uuid::Uuid::new_v4().simple())
-}
-
-#[cfg(feature = "sqlite")]
-mod sqlite {
-    use sqlx::SqlitePool;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    /// An in-memory database. One connection, because every connection to
-    /// `sqlite::memory:` opens its own database.
-    pub async fn memory_pool() -> SqlitePool {
-        SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap()
-    }
-
-    /// A migrated database whose `users` table has the given key column.
-    pub async fn migrated_pool(key_column: &str) -> SqlitePool {
-        let pool = memory_pool().await;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "create table users ({key_column}, name text not null)"
-        )))
-        .execute(&pool)
-        .await
-        .unwrap();
-        cashier_sqlx::sqlite_migrator().run(&pool).await.unwrap();
-        pool
-    }
-}
-
-#[cfg(feature = "postgres")]
-mod postgres {
-    use sqlx::PgPool;
-    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-    use std::str::FromStr;
-
-    pub fn url() -> String {
-        std::env::var("CASHIER_TEST_POSTGRES_URL")
-            .expect("CASHIER_TEST_POSTGRES_URL must name a Postgres server")
-    }
-
-    /// A pool on a new schema, with a `users` table that has the given key
-    /// column. The migrations of this crate are applied.
-    pub async fn migrated_pool(key_column: &str) -> (PgPool, String) {
-        let schema = super::unique_name();
-        let options = PgConnectOptions::from_str(&url()).unwrap();
-        let admin = PgPool::connect_with(options.clone()).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("create schema {schema}")))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
-
-        let pool = PgPoolOptions::new()
-            .connect_with(options.options([("search_path", schema.as_str())]))
-            .await
-            .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "create table users ({key_column}, name text not null)"
-        )))
-        .execute(&pool)
-        .await
-        .unwrap();
-        cashier_sqlx::postgres_migrator().run(&pool).await.unwrap();
-        (pool, schema)
-    }
-
-    pub async fn drop_schema(pool: PgPool, schema: &str) {
-        sqlx::query(sqlx::AssertSqlSafe(format!("drop schema {schema} cascade")))
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-    }
-}
-
-#[cfg(feature = "mysql")]
-mod mysql {
-    use sqlx::MySqlPool;
-    use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
-    use std::str::FromStr;
-
-    pub fn url() -> String {
-        std::env::var("CASHIER_TEST_MYSQL_URL")
-            .expect("CASHIER_TEST_MYSQL_URL must name a MySQL server")
-    }
-
-    /// A pool on a new database, with a `users` table that has the given key
-    /// column. The migrations of this crate are applied.
-    pub async fn migrated_pool(key_column: &str) -> (MySqlPool, String) {
-        let database = super::unique_name();
-        let options = MySqlConnectOptions::from_str(&url()).unwrap();
-        let admin = MySqlPool::connect_with(options.clone()).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("create database {database}")))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
-
-        let pool = MySqlPoolOptions::new()
-            .connect_with(options.database(&database))
-            .await
-            .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "create table users ({key_column}, name varchar(255) not null)"
-        )))
-        .execute(&pool)
-        .await
-        .unwrap();
-        cashier_sqlx::mysql_migrator().run(&pool).await.unwrap();
-        (pool, database)
-    }
-
-    pub async fn drop_database(pool: MySqlPool, database: &str) {
-        sqlx::query(sqlx::AssertSqlSafe(format!("drop database {database}")))
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -634,7 +517,7 @@ async fn custom_table_and_key_names_work() {
 async fn migrator_coexists_with_app_migrations() {
     use sqlx::migrate::Migrator;
 
-    let directory = std::env::temp_dir().join(unique_name());
+    let directory = std::env::temp_dir().join(support::unique_name());
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(
         directory.join("20240101000000_create_users.sql"),

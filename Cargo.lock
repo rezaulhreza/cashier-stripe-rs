@@ -253,6 +253,7 @@ dependencies = [
  "cashier-stripe-rs",
  "chrono",
  "chrono-tz",
+ "serde_json",
  "sqlx",
  "tokio",
  "uuid",

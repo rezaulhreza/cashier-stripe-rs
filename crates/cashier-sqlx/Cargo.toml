@@ -39,6 +39,7 @@ sqlx = { workspace = true, features = ["runtime-tokio", "chrono", "uuid", "migra
 
 [dev-dependencies]
 cashier-stripe-rs = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 # MySQL 8 authenticates new connections over TLS by default.
 sqlx = { workspace = true, features = ["tls-rustls"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
