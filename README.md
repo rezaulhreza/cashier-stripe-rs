@@ -25,13 +25,14 @@ Early release. It covers:
 - create, update, sync and fetch the Stripe customer of any model
 - subscriptions with trials, quantities, several prices, swaps,
   cancellation and resumption, stored in your database
+- Stripe webhooks that keep the database in step with Stripe, with hooks
+  for your own emails and handlers
 - the default payment method of a customer
 - billing portal links
 - tax IDs and tax exemption
 - a store for Postgres, MySQL and SQLite, plus an in-memory store for tests
 
-Webhooks, the rest of payment methods, invoices, coupons and checkout come
-next.
+The rest of payment methods, invoices, coupons and checkout come next.
 
 ## Install
 
@@ -151,6 +152,145 @@ subscription.cancel_now(Options::new()).await?;
 
 A generic trial needs no subscription: set `trial_ends_at` on your model and
 check `user.on_generic_trial()`.
+
+## Webhooks
+
+Stripe tells your app about changes made outside it: a renewal that failed,
+a subscription cancelled in the dashboard, a card the bank replaced. Point a
+Stripe webhook endpoint at a route of your app, and pass the raw body and the
+`Stripe-Signature` header to `cashier::webhook::handle`. It checks the
+signature, updates the database and returns the status to send back.
+
+Set the signing secret from the Stripe dashboard, or from `stripe listen`
+when you work locally. Requests are refused without it.
+
+```rust
+let config = CashierConfig::builder(secret_key)
+    .webhook_secret("whsec_...")
+    .build();
+```
+
+`CashierConfig::from_env` reads `STRIPE_WEBHOOK_SECRET`, and
+`STRIPE_WEBHOOK_TOLERANCE` for the age a signature may have, in seconds
+(300 by default).
+
+Enable these events on the endpoint:
+
+```text
+customer.subscription.created
+customer.subscription.updated
+customer.subscription.deleted
+customer.updated
+customer.deleted
+payment_method.automatically_updated
+invoice.payment_action_required
+invoice.payment_succeeded
+```
+
+The route needs the body exactly as Stripe sent it, so read it as bytes,
+not as parsed JSON.
+
+### Axum
+
+```rust
+use axum::{Router, body::Bytes, http::{HeaderMap, StatusCode}, routing::post};
+
+async fn stripe_webhook(headers: HeaderMap, body: Bytes) -> (StatusCode, &'static str) {
+    let signature = headers.get("stripe-signature").and_then(|value| value.to_str().ok());
+    let response = cashier::webhook::handle(&body, signature).await;
+    if let Some(error) = response.error() {
+        tracing::warn!(%error, "Stripe webhook failed");
+    }
+    let status = StatusCode::from_u16(response.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, response.body())
+}
+
+let app = Router::new().route("/stripe/webhook", post(stripe_webhook));
+```
+
+### Actix Web
+
+```rust
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode, post, web};
+
+#[post("/stripe/webhook")]
+async fn stripe_webhook(request: HttpRequest, body: web::Bytes) -> HttpResponse {
+    let signature = request
+        .headers()
+        .get("stripe-signature")
+        .and_then(|value| value.to_str().ok());
+    let response = cashier::webhook::handle(&body, signature).await;
+    let status = StatusCode::from_u16(response.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    HttpResponse::build(status).body(response.body())
+}
+```
+
+### Laravel Rust
+
+Register the route in `src/routes/api.rs`, which has no session and no CSRF
+check:
+
+```rust
+pub fn routes(route: &mut Router) {
+    route.post("/stripe/webhook", webhooks::stripe);
+}
+```
+
+```rust
+use laravel::prelude::*;
+
+pub async fn stripe(request: Request) -> laravel::Result<(StatusCode, &'static str)> {
+    let payload = request.content().or_abort(400)?;
+    let response =
+        cashier::webhook::handle(payload.as_ref(), request.header("stripe-signature")).await;
+    let status = StatusCode::from_u16(response.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    Ok((status, response.body()))
+}
+```
+
+Laravel Rust is still before 1.0, so check this against the version you use.
+
+### Events and your own handlers
+
+Implement `CashierEvents` to react to webhooks, for example to email a
+customer whose payment needs a 3D Secure step:
+
+```rust
+use cashier::{CashierEvents, Payment, async_trait, store::BillableRecord};
+
+struct Mailer;
+
+#[async_trait]
+impl CashierEvents for Mailer {
+    async fn payment_action_required(&self, billable: &BillableRecord, payment: &Payment) {
+        // Queue an email with a link to confirm `payment.id()`.
+    }
+}
+
+let config = CashierConfig::builder(secret_key)
+    .webhook_secret(webhook_secret)
+    .events(Mailer)
+    .build();
+```
+
+`webhook_received` and `webhook_handled` run for every event. Handle other
+event types, or replace a built-in handler, by event type:
+
+```rust
+let config = CashierConfig::builder(secret_key)
+    .webhook_secret(webhook_secret)
+    .webhook_handler("charge.refunded", |event: serde_json::Value| async move {
+        refunds::record(&event["data"]["object"]).await?;
+        Ok(())
+    })
+    .build();
+```
+
+A handler that returns an error makes the webhook answer 500, and Stripe
+sends the event again later. An unknown event type gets 200.
+
+In tests, sign a body with `cashier::testing::sign_webhook` (feature
+`test-support`) and send it to your route.
 
 ## Database
 

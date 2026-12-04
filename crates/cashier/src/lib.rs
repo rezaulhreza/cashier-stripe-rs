@@ -109,6 +109,15 @@
 //! [`Error::IncompletePayment`] with the [`Payment`], after the store has the
 //! new state.
 //!
+//! # Webhooks
+//!
+//! [`webhook::handle`] takes the raw body and the `Stripe-Signature` header
+//! of a Stripe webhook request, checks the signature with the secret from
+//! [`CashierConfigBuilder::webhook_secret`], updates the store and returns
+//! the status to send. [`CashierEvents`] receives hooks for the events, and
+//! [`CashierConfigBuilder::webhook_handler`] adds handlers for other event
+//! types.
+//!
 //! # TLS
 //!
 //! The Stripe client needs a TLS backend. Enable one of these features:
