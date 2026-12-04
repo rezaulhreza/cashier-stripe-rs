@@ -12,6 +12,7 @@ homepage = "https://github.com/rezaulhreza/cashier-stripe-rs"
 [workspace.dependencies]
 cashier-stripe-rs = { path = "crates/cashier", version = "0.1.0", default-features = false }
 cashier-stripe-rs-macros = { path = "crates/cashier-macros", version = "0.1.0" }
+pdf-writer = "0.15"
 serde = "1"
 serde_json = "1"
 thiserror = "2"

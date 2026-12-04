@@ -1,0 +1,38 @@
+[package]
+name = "cashier-stripe-rs-pdf"
+version = "0.1.0"
+description = "PDF invoices for cashier-stripe-rs, written in pure Rust."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/cashier-stripe-rs-pdf"
+readme = "../../README.md"
+keywords = ["stripe", "billing", "invoice", "pdf"]
+categories = ["web-programming", "text-processing"]
+
+[lib]
+name = "cashier_pdf"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["native-tls"]
+# The TLS backend of the Stripe client in cashier-stripe-rs. They do not
+# change how PDF files are written.
+native-tls = ["cashier-stripe-rs/native-tls"]
+rustls = ["cashier-stripe-rs/rustls"]
+
+[dependencies]
+cashier-stripe-rs.workspace = true
+chrono.workspace = true
+pdf-writer.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true
