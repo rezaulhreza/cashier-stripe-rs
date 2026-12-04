@@ -429,6 +429,11 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
+Laravel Rust puts `/api` in front of every route in that file, so the
+endpoint URL that you give Stripe is `https://example.com/api/stripe/webhook`.
+
+The handler, for example in `src/http/handlers/webhooks.rs`:
+
 ```rust
 use laravel::prelude::*;
 
@@ -441,7 +446,8 @@ pub async fn stripe(request: Request) -> laravel::Result<(StatusCode, &'static s
 }
 ```
 
-Laravel Rust is still before 1.0, so check this against the version you use.
+This is tested with Laravel Rust 0.2. Laravel Rust is still before 1.0, so
+check it against the version you use.
 
 ### Events and your own handlers
 
