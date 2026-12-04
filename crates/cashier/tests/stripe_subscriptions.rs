@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use cashier::prelude::*;
 use cashier::store::{MemoryStore, Store as _};
@@ -114,10 +114,12 @@ struct Created {
     id: String,
 }
 
-/// One test: its `Cashier`, its store, and the lock that keeps it alone.
+/// One test: its `Cashier`, its store, the Stripe objects to retire at the
+/// end, and the lock that keeps it alone.
 struct Live {
     cashier: Arc<Cashier>,
     store: MemoryStore,
+    cleanup: StdMutex<Vec<(StripeMethod, String, Options)>>,
     _turn: MutexGuard<'static, ()>,
 }
 
@@ -140,8 +142,18 @@ impl Live {
                 Cashier::new(config, store.clone()).expect("the Stripe client must build"),
             ),
             store,
+            cleanup: StdMutex::new(Vec::new()),
             _turn: turn,
         }
+    }
+
+    /// Queues a request for [`Live::finish`], which retires a Stripe object
+    /// the test created.
+    fn clean_up(&self, method: StripeMethod, path: String, options: Options) {
+        self.cleanup
+            .lock()
+            .expect("the cleanup list is not poisoned")
+            .push((method, path, options));
     }
 
     async fn create(&self, path: &str, options: &Options) -> String {
@@ -164,8 +176,8 @@ impl Live {
             .await;
         let mut prices = Vec::new();
         for amount in amounts {
-            prices.push(
-                self.create(
+            let price = self
+                .create(
                     "/prices",
                     &opts!({
                         "product": product,
@@ -176,25 +188,42 @@ impl Live {
                         "nickname": format!("{amount} {suffix}"),
                     }),
                 )
-                .await,
+                .await;
+            self.clean_up(
+                StripeMethod::Post,
+                format!("/prices/{price}"),
+                opts!({ "active": false }),
             );
+            prices.push(price);
         }
+        self.clean_up(
+            StripeMethod::Post,
+            format!("/products/{product}"),
+            opts!({ "active": false }),
+        );
         (product, prices)
     }
 
     /// A tax rate of 21% that is added to the price.
     async fn tax_rate(&self) -> String {
-        self.create(
-            "/tax_rates",
-            &opts!({
-                "display_name": "VAT",
-                "description": "VAT Belgium",
-                "jurisdiction": "BE",
-                "percentage": 21,
-                "inclusive": false,
-            }),
-        )
-        .await
+        let rate = self
+            .create(
+                "/tax_rates",
+                &opts!({
+                    "display_name": "VAT",
+                    "description": "VAT Belgium",
+                    "jurisdiction": "BE",
+                    "percentage": 21,
+                    "inclusive": false,
+                }),
+            )
+            .await;
+        self.clean_up(
+            StripeMethod::Post,
+            format!("/tax_rates/{rate}"),
+            opts!({ "active": false }),
+        );
+        rate
     }
 
     /// The stored subscription with this Stripe ID.
@@ -221,6 +250,19 @@ impl Live {
             )
             .await
             .expect("the test customer must be deleted");
+        let requests = std::mem::take(
+            &mut *self
+                .cleanup
+                .lock()
+                .expect("the cleanup list is not poisoned"),
+        );
+        // Prices must be retired before their product.
+        for (method, path, options) in requests {
+            self.cashier
+                .request::<cashier::miniserde::json::Value>(method, &path, &options)
+                .await
+                .unwrap_or_else(|error| panic!("{path} must be retired: {error}"));
+        }
     }
 }
 
@@ -959,6 +1001,11 @@ async fn tax_rates_coupons_and_options_reach_the_new_subscription() {
             &opts!({ "duration": "repeating", "amount_off": 500, "duration_in_months": 3, "currency": "usd" }),
         )
         .await;
+    live.clean_up(
+        StripeMethod::Delete,
+        format!("/coupons/{coupon}"),
+        Options::new(),
+    );
     let mut account = Account {
         tax_rates: vec![tax_rate.clone()],
         ..Account::default()
