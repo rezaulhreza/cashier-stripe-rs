@@ -44,6 +44,7 @@ pub struct CashierConfig {
     deactivate_incomplete: bool,
     calculate_taxes: bool,
     billing_portal_return_url: Option<String>,
+    checkout_return_url: Option<String>,
     api_base: Option<String>,
     format_currency_using: Option<CurrencyFormatter>,
     webhook_secret: Option<String>,
@@ -66,6 +67,7 @@ impl CashierConfig {
                 deactivate_incomplete: true,
                 calculate_taxes: false,
                 billing_portal_return_url: None,
+                checkout_return_url: None,
                 api_base: None,
                 format_currency_using: None,
                 webhook_secret: None,
@@ -194,6 +196,14 @@ impl CashierConfig {
         self.billing_portal_return_url.as_deref()
     }
 
+    /// The URL that a Checkout session returns to when the options name
+    /// none, if set. See
+    /// [`CashierConfigBuilder::checkout_return_url`].
+    #[must_use]
+    pub fn checkout_return_url(&self) -> Option<&str> {
+        self.checkout_return_url.as_deref()
+    }
+
     /// A custom Stripe API base URL, if set. Use it to point at `stripe-mock`.
     #[must_use]
     pub fn api_base(&self) -> Option<&str> {
@@ -260,6 +270,7 @@ impl fmt::Debug for CashierConfig {
             .field("deactivate_incomplete", &self.deactivate_incomplete)
             .field("calculate_taxes", &self.calculate_taxes)
             .field("billing_portal_return_url", &self.billing_portal_return_url)
+            .field("checkout_return_url", &self.checkout_return_url)
             .field("api_base", &self.api_base)
             .field(
                 "format_currency_using",
@@ -315,6 +326,17 @@ impl CashierConfigBuilder {
     /// Sets the default return URL for the billing portal.
     pub fn billing_portal_return_url(mut self, url: impl Into<String>) -> Self {
         self.config.billing_portal_return_url = Some(url.into());
+        self
+    }
+
+    /// Sets the URL that a Checkout session returns to when its options name
+    /// none, for example the home page of the application.
+    ///
+    /// A hosted session gets it as `success_url` with `?checkout=success` and
+    /// as `cancel_url` with `?checkout=cancelled`. An embedded session gets
+    /// it as `return_url`.
+    pub fn checkout_return_url(mut self, url: impl Into<String>) -> Self {
+        self.config.checkout_return_url = Some(url.into());
         self
     }
 

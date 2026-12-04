@@ -120,3 +120,7 @@ required-features = ["test-support"]
 [[test]]
 name = "usage"
 required-features = ["test-support"]
+
+[[test]]
+name = "checkout"
+required-features = ["test-support"]

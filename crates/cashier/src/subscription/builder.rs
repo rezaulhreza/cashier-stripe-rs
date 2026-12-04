@@ -12,6 +12,7 @@ use super::remote::{self, LATEST_INVOICE_SECRET};
 use super::{PaymentBehaviour, ProrationBehaviour, Subscription};
 use crate::billable::{Billable, ManagesCustomer, ManagesPaymentMethods};
 use crate::cashier::Cashier;
+use crate::checkout::{Checkout, CheckoutBuilder, merge_deep};
 use crate::error::{Error, Result};
 use crate::options::Options;
 use crate::store::NewSubscription;
@@ -106,6 +107,8 @@ pub struct SubscriptionBuilder<'a, B: Billable> {
     metadata: BTreeMap<String, String>,
     coupon: Option<String>,
     promotion_code: Option<String>,
+    /// The promotion code field and tax ID collection of a checkout.
+    checkout_settings: CheckoutBuilder,
     customer_ip_address: Option<String>,
     estimation_billing_address: Map<String, Value>,
     proration_behaviour: ProrationBehaviour,
@@ -146,6 +149,7 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
             metadata: BTreeMap::new(),
             coupon: None,
             promotion_code: None,
+            checkout_settings: CheckoutBuilder::new(),
             customer_ip_address: None,
             estimation_billing_address: Map::new(),
             proration_behaviour: ProrationBehaviour::default(),
@@ -279,6 +283,22 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
     #[must_use]
     pub fn with_promotion_code(mut self, promotion_code: impl Into<String>) -> Self {
         self.promotion_code = Some(promotion_code.into());
+        self
+    }
+
+    /// Shows a field for a promotion code in the Checkout session of
+    /// [`checkout`](SubscriptionBuilder::checkout).
+    #[must_use]
+    pub fn allow_promotion_codes(mut self) -> Self {
+        self.checkout_settings = self.checkout_settings.allow_promotion_codes();
+        self
+    }
+
+    /// Asks the customer for a tax ID in the Checkout session of
+    /// [`checkout`](SubscriptionBuilder::checkout).
+    #[must_use]
+    pub fn collect_tax_ids(mut self) -> Self {
+        self.checkout_settings = self.checkout_settings.collect_tax_ids();
         self
     }
 
@@ -497,6 +517,113 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
         let mut options = subscription_options.merged_over(defaults);
         options.insert("collection_method", "send_invoice");
         self.create_with(None, customer_options, options).await
+    }
+
+    /// Starts a Stripe Checkout session in which the customer pays for the
+    /// subscription. Stripe creates the subscription when the customer
+    /// completes the session, and the webhook stores it.
+    ///
+    /// Runs [`CheckoutBuilder::create_for`] with the coupon, promotion code,
+    /// promotion code field and tax ID collection of this builder, and with
+    /// `mode=subscription`, the prices as line items, and
+    /// `subscription_data` with classic billing (unless the options set a
+    /// billing mode), the tax rates of [`Billable::tax_rates`], the metadata
+    /// with `name` and `type` set to the subscription type, and the trial
+    /// end. Stripe needs a trial end at least 48 hours away and the customer
+    /// can complete the session up to 24 hours later, so a trial that ends
+    /// sooner ends 48 hours and 10 seconds from now. Without a trial, the
+    /// billing cycle anchor goes with the proration behaviour. A value in
+    /// `session_options` replaces the value that the builder would send;
+    /// objects merge key by key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoPrices`] or [`Error::PriceRequired`] for a builder
+    /// without prices or with a quantity that names no price, before any
+    /// request. Also returns the errors of [`CheckoutBuilder::create_for`].
+    pub async fn checkout(
+        self,
+        session_options: Options,
+        customer_options: Options,
+    ) -> Result<Checkout> {
+        match self.mistake {
+            Some(Mistake::NoPrices) => return Err(Error::NoPrices),
+            Some(Mistake::PriceRequired) => return Err(Error::PriceRequired),
+            None if self.items.is_empty() => return Err(Error::NoPrices),
+            None => {}
+        }
+        let trial_end = match self.trial_expires {
+            Some(expires) if !self.skip_trial => {
+                Some(expires.max(Utc::now() + Duration::hours(48) + Duration::seconds(10)))
+            }
+            _ => None,
+        };
+        let anchor = if trial_end.is_none() {
+            self.billing_cycle_anchor
+        } else {
+            None
+        };
+
+        let mut data = Map::new();
+        let sets_billing_mode = session_options
+            .get("subscription_data")
+            .and_then(|data| data.get("billing_mode"))
+            .is_some();
+        if !sets_billing_mode {
+            data.insert(
+                "billing_mode".to_owned(),
+                serde_json::json!({ "type": "classic" }),
+            );
+        }
+        let tax_rates = self.owner.tax_rates();
+        if !tax_rates.is_empty() {
+            data.insert("default_tax_rates".to_owned(), tax_rates.into());
+        }
+        if let Some(trial_end) = trial_end {
+            data.insert("trial_end".to_owned(), trial_end.timestamp().into());
+        }
+        if let Some(anchor) = anchor {
+            data.insert("billing_cycle_anchor".to_owned(), anchor.timestamp().into());
+            data.insert(
+                "proration_behavior".to_owned(),
+                self.proration_behaviour.as_str().into(),
+            );
+        }
+        let mut metadata: Map<String, Value> = self
+            .metadata
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect();
+        metadata.insert("name".to_owned(), self.type_.as_str().into());
+        metadata.insert("type".to_owned(), self.type_.as_str().into());
+        data.insert("metadata".to_owned(), Value::Object(metadata));
+
+        let mut payload = Options::new();
+        payload.insert(
+            "line_items",
+            self.items
+                .iter()
+                .map(|(_, item)| Value::Object(item.clone().into_iter().collect()))
+                .collect::<Vec<_>>(),
+        );
+        payload.insert("mode", "subscription");
+        payload.insert("subscription_data", Value::Object(data));
+
+        let mut builder = self.checkout_settings;
+        if let Some(coupon) = self.coupon {
+            builder = builder.with_coupon(coupon);
+        }
+        if let Some(promotion_code) = self.promotion_code {
+            builder = builder.with_promotion_code(promotion_code);
+        }
+        builder
+            .create_for(
+                self.owner,
+                Vec::<Options>::new(),
+                merge_deep(payload, session_options),
+                customer_options,
+            )
+            .await
     }
 
     /// The parameters of `POST /subscriptions`, before the caller's options.

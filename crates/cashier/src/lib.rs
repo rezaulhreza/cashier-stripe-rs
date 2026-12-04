@@ -148,6 +148,7 @@ compile_error!(
 mod balance;
 mod billable;
 mod cashier;
+mod checkout;
 mod config;
 mod discount;
 mod error;
@@ -177,6 +178,7 @@ pub use cashier::{Cashier, RequestOptions};
 /// The [`Billable`](trait@Billable) trait documentation lists the fields
 /// and attributes that the derive reads.
 pub use cashier_macros::Billable;
+pub use checkout::{Checkout, CheckoutBuilder, CheckoutItems};
 pub use config::{CashierConfig, CashierConfigBuilder};
 pub use discount::{Coupon, Discount, PromotionCode};
 pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};

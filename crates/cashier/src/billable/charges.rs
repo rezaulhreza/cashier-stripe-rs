@@ -8,6 +8,7 @@ use stripe_shared::{PaymentIntent, Refund};
 use super::Billable;
 use super::customer::customer_id;
 use crate::cashier::Cashier;
+use crate::checkout::{Checkout, CheckoutBuilder, CheckoutItems};
 use crate::error::{Result, is_not_found};
 use crate::options::Options;
 use crate::path;
@@ -134,6 +135,45 @@ pub trait PerformsCharges: Billable {
         payment_intent: &str,
         options: Options,
     ) -> impl Future<Output = Result<Refund>> + Send;
+
+    /// Starts a Stripe Checkout session for `items`, for example a price ID
+    /// or price and quantity pairs, and creates the Stripe customer first
+    /// when the billable has none.
+    ///
+    /// Runs [`CheckoutBuilder::create_for`] with no discount. Use
+    /// [`CheckoutBuilder`] for a coupon, a promotion code or tax ID
+    /// collection.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`CheckoutBuilder::create_for`].
+    fn checkout(
+        &mut self,
+        items: impl CheckoutItems + Send,
+        session_options: Options,
+        customer_options: Options,
+    ) -> impl Future<Output = Result<Checkout>> + Send;
+
+    /// Starts a Stripe Checkout session that charges `amount` once for a
+    /// product called `name`, without a price in Stripe.
+    ///
+    /// Sends one line item with `quantity` and `price_data`: the currency of
+    /// the billable, `unit_amount_decimal` and `product_data` from
+    /// `product_data` with `name`. Then runs
+    /// [`checkout`](PerformsCharges::checkout).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`CheckoutBuilder::create_for`].
+    fn checkout_charge(
+        &mut self,
+        amount: i64,
+        name: &str,
+        quantity: u64,
+        session_options: Options,
+        customer_options: Options,
+        product_data: Options,
+    ) -> impl Future<Output = Result<Checkout>> + Send;
 }
 
 impl<T: Billable> PerformsCharges for T {
@@ -194,6 +234,43 @@ impl<T: Billable> PerformsCharges for T {
             Err(error) if is_not_found(&error) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    async fn checkout(
+        &mut self,
+        items: impl CheckoutItems + Send,
+        session_options: Options,
+        customer_options: Options,
+    ) -> Result<Checkout> {
+        CheckoutBuilder::new()
+            .create_for(self, items, session_options, customer_options)
+            .await
+    }
+
+    async fn checkout_charge(
+        &mut self,
+        amount: i64,
+        name: &str,
+        quantity: u64,
+        session_options: Options,
+        customer_options: Options,
+        product_data: Options,
+    ) -> Result<Checkout> {
+        let currency = preferred_currency(self, &*Cashier::current()?);
+        let mut product = product_data;
+        product.insert("name", name);
+        let mut item = Options::new();
+        item.insert(
+            "price_data",
+            serde_json::json!({
+                "currency": currency,
+                "product_data": serde_json::Value::Object(product.into_iter().collect()),
+                "unit_amount_decimal": amount,
+            }),
+        );
+        item.insert("quantity", quantity);
+        self.checkout(vec![item], session_options, customer_options)
+            .await
     }
 
     async fn refund(&self, payment_intent: &str, options: Options) -> Result<Refund> {
