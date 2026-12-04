@@ -127,6 +127,14 @@
 //! payment that needs 3D Secure or another payment method. Send the customer
 //! there with the ID of the [`Payment`] from [`Error::IncompletePayment`].
 //!
+//! # Invoice files
+//!
+//! [`Invoice::document`] collects what an invoice file shows, and an
+//! [`InvoiceRenderer`] registered with
+//! [`CashierConfigBuilder::invoice_renderer`] writes it. The crate
+//! `cashier-stripe-rs-pdf` has one that writes PDF files.
+//! [`ManagesInvoices::download_invoice`] returns the file with its name.
+//!
 //! # TLS
 //!
 //! The Stripe client needs a TLS backend. Enable one of these features:
@@ -139,7 +147,7 @@
 //! To use Rustls, turn off the default features:
 //!
 //! ```toml
-//! cashier-stripe-rs = { version = "0.1", default-features = false, features = ["rustls"] }
+//! cashier-stripe-rs = { version = "1", default-features = false, features = ["rustls"] }
 //! ```
 //!
 //! When both features are on, the client uses `native-tls`. With neither,

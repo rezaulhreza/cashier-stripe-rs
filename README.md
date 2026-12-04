@@ -1,11 +1,15 @@
 # cashier-stripe-rs
 
-Stripe billing for Rust apps, with a small, readable API that works in any
-framework: Axum, Actix Web, Laravel Rust or a plain Tokio service.
+Stripe subscriptions and billing for Rust.
 
-- Crate: https://crates.io/crates/cashier-stripe-rs
-- Database store: https://crates.io/crates/cashier-stripe-rs-sqlx
-- API docs: https://docs.rs/cashier-stripe-rs
+It works in any framework. Your Axum, Actix Web, Laravel Rust or plain Tokio
+code calls it the same way, and the webhook and payment page routes are a
+few lines of glue in each.
+
+It keeps your existing billing tables. The database store reads and writes
+the Stripe columns on your `users` table and the `subscriptions` and
+`subscription_items` tables, with the table, key and column names you
+already use. A new project can create them with the bundled migrations.
 
 ```rust
 user.new_subscription("default", "price_monthly")
@@ -18,20 +22,28 @@ if user.subscribed("default").await? {
 }
 ```
 
-## Status
+## Crates
 
-Early release. It covers:
+| Crate | What it does |
+| --- | --- |
+| [`cashier-stripe-rs`](https://crates.io/crates/cashier-stripe-rs) | Customers, subscriptions, payments, invoices, webhooks and the payment page. Imported as `cashier`. |
+| [`cashier-stripe-rs-sqlx`](https://crates.io/crates/cashier-stripe-rs-sqlx) | The database store for Postgres, MySQL and SQLite. |
+| [`cashier-stripe-rs-pdf`](https://crates.io/crates/cashier-stripe-rs-pdf) | PDF invoices, written in pure Rust. |
+
+API documentation: https://docs.rs/cashier-stripe-rs
+
+## Features
 
 - create, update, sync and fetch the Stripe customer of any model
 - subscriptions with trials, quantities, several prices, swaps,
   cancellation and resumption, stored in your database
 - Stripe webhooks that keep the database in step with Stripe, with hooks
-  for your own emails and handlers
+  for your own emails and handlers, and a command that creates the endpoint
 - a payment confirmation page for 3D Secure and failed payments
-- a command that creates the Stripe webhook endpoint
 - payment methods, setup intents and the default payment method
 - single charges, refunds and Stripe Checkout
-- invoices with their lines, payments, discounts and taxes
+- invoices with their lines, payments, discounts and taxes, and PDF
+  downloads
 - coupons and promotion codes
 - the customer balance
 - usage billing with Stripe billing meters
@@ -43,11 +55,19 @@ Early release. It covers:
 
 ```toml
 [dependencies]
-cashier-stripe-rs = "0.1"
-cashier-stripe-rs-sqlx = { version = "0.1", features = ["postgres"] }
+cashier-stripe-rs = "1"
+cashier-stripe-rs-sqlx = { version = "1", features = ["postgres"] }
+# Only for PDF invoices:
+cashier-stripe-rs-pdf = "1"
 ```
 
-The library is imported as `cashier`. Rust 1.94 or newer is required.
+Rust 1.94 or newer is required.
+
+The Stripe client is `async-stripe` 1.0.0-rc.10, pinned to that exact
+version because `async-stripe` 1.0 is not yet stable. It sends Stripe API
+version `2026-09-30.endive`. Use the re-exported `cashier::stripe` and
+`cashier::stripe_shared` types instead of adding `async-stripe` to your own
+`Cargo.toml`, so the versions cannot differ.
 
 ## Quick start
 
@@ -105,7 +125,10 @@ Cashier::init(CashierConfig::from_env()?, store)?;
 let customer = user.create_as_stripe_customer(Options::new()).await?;
 ```
 
-`CashierConfig::from_env` reads `STRIPE_SECRET`. Calls send options to
+`CashierConfig::from_env` reads `STRIPE_SECRET`, `STRIPE_KEY`,
+`STRIPE_WEBHOOK_SECRET` and the other settings from the environment.
+`into_builder` adds what the environment cannot hold, such as event
+listeners. Calls send options to
 Stripe as written, so any Stripe parameter can be added:
 
 ```rust
@@ -204,7 +227,37 @@ let upcoming = user.upcoming_invoice(Options::new()).await?;
 `find_invoice_or_fail` returns `Error::NotOwned` for an invoice of another
 customer and `Error::NotFound` for a missing one: answer them with 403 and
 404. An `Invoice` gives the totals, balances, discounts, taxes and lines
-that an invoice page shows. PDF invoices come in a later release.
+that an invoice page shows.
+
+For PDF invoices, add `cashier-stripe-rs-pdf` and register its renderer:
+
+```rust
+use cashier::InvoiceData;
+use cashier_pdf::PdfInvoiceRenderer;
+
+let config = CashierConfig::from_env()?
+    .into_builder()
+    .invoice_renderer(PdfInvoiceRenderer::new())
+    .build();
+
+let data = InvoiceData::default()
+    .vendor("Example Ltd")
+    .product("Example Pro")
+    .street("1 High Street")
+    .location("London, SW1A 1AA")
+    .vendor_vat("GB123456789");
+let file = user.download_invoice("in_123", &data, None).await?;
+// Respond with `file.bytes`, `file.content_type()` and
+// `file.content_disposition()`.
+```
+
+The PDF shows your details, the customer, every line with its period and
+tax rate, the discounts, taxes and totals, and continues on more pages when
+needed. It uses the built-in Helvetica font, so it covers English and
+Western European text; other characters print as `?`. A4 is the default:
+`PdfInvoiceRenderer::new().paper(Paper::Letter)` changes it. To render
+another way, implement `InvoiceRenderer` for your own type: it receives an
+`InvoiceDocument` with every value already formatted.
 
 ## Coupons and promotion codes
 
@@ -506,7 +559,12 @@ let store = SqlxStore::postgres(pool).timezone(London).build()?;
 ## TLS
 
 The Stripe client uses the platform TLS library by default. For Rustls, turn
-off the default features of both crates and enable `rustls`.
+off the default features of each crate you use and enable `rustls`:
+
+```toml
+cashier-stripe-rs = { version = "1", default-features = false, features = ["rustls"] }
+cashier-stripe-rs-sqlx = { version = "1", default-features = false, features = ["rustls", "postgres"] }
+```
 
 ## Testing
 
@@ -514,6 +572,7 @@ off the default features of both crates and enable `rustls`.
 cargo test --workspace --all-features
 ```
 
+The PDF tests need neither a database nor a Stripe key.
 Database tests run against Postgres and MySQL when `CASHIER_TEST_POSTGRES_URL`
 and `CASHIER_TEST_MYSQL_URL` are set (`-- --include-ignored`). Stripe
 test-mode tests read a `sk_test_` key from `STRIPE_SECRET` or `.env.test` and
