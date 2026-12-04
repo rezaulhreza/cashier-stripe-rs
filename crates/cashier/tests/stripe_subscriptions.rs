@@ -1058,3 +1058,196 @@ async fn anchored_billing_cycle_and_period_dates() {
 
     live.finish(&account).await;
 }
+
+// Webhooks with real Stripe objects.
+
+const WEBHOOK_SECRET: &str = "whsec_live_test";
+
+/// A page of a Stripe list, with the IDs of its objects.
+#[derive(miniserde::Deserialize)]
+struct Invoices {
+    data: Vec<Created>,
+}
+
+/// The payments that `payment_action_required` reported.
+#[derive(Clone, Default)]
+struct PaymentLog(Arc<std::sync::Mutex<Vec<String>>>);
+
+#[cashier::async_trait]
+impl cashier::CashierEvents for PaymentLog {
+    async fn payment_action_required(
+        &self,
+        _billable: &cashier::store::BillableRecord,
+        payment: &cashier::Payment,
+    ) {
+        self.0.lock().unwrap().push(payment.id().to_owned());
+    }
+}
+
+impl Live {
+    /// A `Cashier` on the same account and store, with a webhook secret and
+    /// `log` as its listener.
+    fn webhook_cashier(&self, log: &PaymentLog) -> Arc<Cashier> {
+        let config = CashierConfig::builder(self.cashier.config().secret())
+            .webhook_secret(WEBHOOK_SECRET)
+            .events(log.clone())
+            .build();
+        Arc::new(Cashier::new(config, self.store.clone()).unwrap())
+    }
+}
+
+/// Signs and sends an event, and checks that it was handled.
+async fn send_webhook(cashier: Arc<Cashier>, type_: &str, object: serde_json::Value) {
+    let body = serde_json::json!({ "id": "evt_test", "type": type_, "data": { "object": object } })
+        .to_string();
+    let header =
+        cashier::testing::sign_webhook(body.as_bytes(), WEBHOOK_SECRET, Utc::now().timestamp());
+    let response = Cashier::scope(
+        cashier,
+        cashier::webhook::handle(body.as_bytes(), Some(&header)),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "{:?}", response.error());
+}
+
+#[tokio::test]
+#[ignore = "needs STRIPE_SECRET (Stripe test mode)"]
+async fn payment_action_required_webhook_reports_the_payment() {
+    let live = Live::start().await;
+    let (_, prices) = live.prices(&[1000]).await;
+    let mut account = Account::default();
+    let result = Cashier::scope(
+        live.cashier.clone(),
+        account
+            .new_subscription("main", prices[0].as_str())
+            .create(Some("pm_card_threeDSecure2Required")),
+    )
+    .await;
+    let Err(Error::IncompletePayment { payment, .. }) = result else {
+        panic!("expected an incomplete payment, got {result:?}");
+    };
+    let customer = account.stripe_id.clone().unwrap();
+
+    let invoices: Invoices = live
+        .cashier
+        .request(
+            StripeMethod::Get,
+            "/invoices",
+            &opts!({ "customer": customer, "limit": 1 }),
+        )
+        .await
+        .unwrap();
+    let log = PaymentLog::default();
+    send_webhook(
+        live.webhook_cashier(&log),
+        "invoice.payment_action_required",
+        serde_json::json!({ "id": invoices.data[0].id, "customer": customer }),
+    )
+    .await;
+
+    assert_eq!(*log.0.lock().unwrap(), [payment.id().to_owned()]);
+    live.finish(&account).await;
+}
+
+#[tokio::test]
+#[ignore = "needs STRIPE_SECRET (Stripe test mode)"]
+async fn payment_succeeded_webhook_clears_the_on_session_checkout_flag() {
+    let live = Live::start().await;
+    let (_, prices) = live.prices(&[1000]).await;
+    let mut account = Account::default();
+    let subscription = Cashier::scope(
+        live.cashier.clone(),
+        account
+            .new_subscription("main", prices[0].as_str())
+            .create(Some("pm_card_visa")),
+    )
+    .await
+    .unwrap();
+    let path = format!("/subscriptions/{}", subscription.stripe_id);
+    let metadata =
+        opts!({ "metadata": { "name": "main", "type": "main", "is_on_session_checkout": "true" } });
+    let _: Created = live
+        .cashier
+        .request(StripeMethod::Post, &path, &metadata)
+        .await
+        .unwrap();
+
+    send_webhook(
+        live.webhook_cashier(&PaymentLog::default()),
+        "invoice.payment_succeeded",
+        serde_json::json!({
+            "id": "in_test",
+            "customer": account.stripe_id,
+            "parent": {
+                "type": "subscription_details",
+                "subscription_details": {
+                    "subscription": subscription.stripe_id,
+                    "metadata": { "name": "main", "type": "main", "is_on_session_checkout": "true" },
+                },
+            },
+        }),
+    )
+    .await;
+
+    let stripe = Cashier::scope(
+        live.cashier.clone(),
+        subscription.as_stripe_subscription(&[]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stripe.metadata.get("type").map(String::as_str),
+        Some("main")
+    );
+    assert_eq!(
+        stripe.metadata.get("name").map(String::as_str),
+        Some("main")
+    );
+    assert!(!stripe.metadata.contains_key("is_on_session_checkout"));
+    live.finish(&account).await;
+}
+
+#[tokio::test]
+#[ignore = "needs STRIPE_SECRET (Stripe test mode)"]
+async fn subscription_webhooks_cancel_and_remove_real_subscriptions() {
+    let live = Live::start().await;
+    let (_, prices) = live.prices(&[1000]).await;
+    let mut account = Account::default();
+    let subscription = Cashier::scope(
+        live.cashier.clone(),
+        account
+            .new_subscription("main", prices[0].as_str())
+            .create(Some("pm_card_visa")),
+    )
+    .await
+    .unwrap();
+    let customer = account.stripe_id.clone().unwrap();
+    assert!(!subscription.canceled());
+    let webhooks = live.webhook_cashier(&PaymentLog::default());
+
+    send_webhook(
+        webhooks.clone(),
+        "customer.subscription.deleted",
+        serde_json::json!({ "id": subscription.stripe_id, "customer": customer }),
+    )
+    .await;
+    assert!(live.reload(&subscription.stripe_id).await.canceled());
+
+    send_webhook(
+        webhooks,
+        "customer.subscription.updated",
+        serde_json::json!({
+            "id": subscription.stripe_id,
+            "customer": customer,
+            "status": "incomplete_expired",
+        }),
+    )
+    .await;
+    let stored = live
+        .store
+        .find_subscription_by_stripe_id(&subscription.stripe_id)
+        .await
+        .unwrap();
+    assert!(stored.is_none());
+    live.finish(&account).await;
+}
