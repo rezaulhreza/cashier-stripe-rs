@@ -3,6 +3,7 @@
 mod behaviour;
 mod builder;
 mod cancellation;
+mod discounts;
 mod item;
 mod operations;
 pub(crate) mod remote;

@@ -9,8 +9,10 @@ use stripe_shared::{Customer, CustomerTaxExempt, DeletedTaxId, TaxId};
 use stripe_types::List;
 
 use super::Billable;
+use super::discounts::{self, Target};
 use super::tax_ids::tax_id_path;
 use crate::cashier::{Cashier, RequestOptions};
+use crate::discount::{Discount, PromotionCode};
 use crate::error::{Error, Result, is_not_found};
 use crate::options::Options;
 use crate::path;
@@ -347,6 +349,129 @@ pub trait ManagesCustomer: Billable {
     /// Returns the errors of
     /// [`as_stripe_customer`](ManagesCustomer::as_stripe_customer).
     fn reverse_charge_applies(&self) -> impl Future<Output = Result<bool>> + Send;
+
+    /// The first discount of the primary subscription, or `None`.
+    ///
+    /// The primary subscription is the one of type `"default"`, or else the
+    /// first one with the Stripe status `active`. A Stripe customer has no
+    /// discount of its own in the current Stripe API, so the discount comes
+    /// from the subscription. See [`Subscription::discount`](crate::Subscription::discount).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Store`] when the store fails, and the errors of
+    /// [`Subscription::discount`](crate::Subscription::discount).
+    fn discount(&self) -> impl Future<Output = Result<Option<Discount>>> + Send;
+
+    /// The discounts of every subscription of the billable.
+    ///
+    /// Fetches each Stripe subscription. See
+    /// [`Subscription::discounts`](crate::Subscription::discounts).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Store`] when the store fails, and the errors of
+    /// [`Subscription::discounts`](crate::Subscription::discounts).
+    fn discounts(&self) -> impl Future<Output = Result<Vec<Discount>>> + Send;
+
+    /// Applies a coupon to the primary subscription: the one of type
+    /// `"default"`, or else the first one with the Stripe status `active`.
+    ///
+    /// Without such a subscription nothing is sent. See
+    /// [`Subscription::apply_coupon`](crate::Subscription::apply_coupon).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the billable has no usable
+    /// Stripe customer ID, [`Error::Store`] when the store fails, and the
+    /// errors of [`Subscription::apply_coupon`](crate::Subscription::apply_coupon).
+    fn apply_coupon(&self, coupon: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Applies a coupon to the subscriptions of `types` whose Stripe status
+    /// is `active`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_coupon`](ManagesCustomer::apply_coupon).
+    fn apply_coupon_for(
+        &self,
+        coupon: &str,
+        types: &[&str],
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Applies a coupon to every subscription whose Stripe status is
+    /// `active`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_coupon`](ManagesCustomer::apply_coupon).
+    fn apply_coupon_to_all_subscriptions(
+        &self,
+        coupon: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Applies a promotion code, by its ID, to the primary subscription, as
+    /// [`apply_coupon`](ManagesCustomer::apply_coupon) does for a coupon.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_coupon`](ManagesCustomer::apply_coupon).
+    fn apply_promotion_code(&self, promotion_code: &str)
+    -> impl Future<Output = Result<()>> + Send;
+
+    /// Applies a promotion code, by its ID, to the subscriptions of `types`
+    /// whose Stripe status is `active`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_coupon`](ManagesCustomer::apply_coupon).
+    fn apply_promotion_code_for(
+        &self,
+        promotion_code: &str,
+        types: &[&str],
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Applies a promotion code, by its ID, to every subscription whose
+    /// Stripe status is `active`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_coupon`](ManagesCustomer::apply_coupon).
+    fn apply_promotion_code_to_all_subscriptions(
+        &self,
+        promotion_code: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Finds a promotion code by the code that customers enter, for example
+    /// `"WELCOME"`.
+    ///
+    /// Sends `GET /promotion_codes` with `code`, `limit=1` and `options`, for
+    /// example `{"active": true}`, and returns the first result. The Stripe
+    /// customer is not needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Stripe`] when Stripe fails. Also returns the errors
+    /// shared by all methods, described on [`ManagesCustomer`].
+    fn find_promotion_code(
+        &self,
+        code: &str,
+        options: Options,
+    ) -> impl Future<Output = Result<Option<PromotionCode>>> + Send;
+
+    /// Finds an active promotion code by the code that customers enter, like
+    /// [`find_promotion_code`](ManagesCustomer::find_promotion_code) with
+    /// `active=true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`find_promotion_code`](ManagesCustomer::find_promotion_code).
+    fn find_active_promotion_code(
+        &self,
+        code: &str,
+        options: Options,
+    ) -> impl Future<Output = Result<Option<PromotionCode>>> + Send;
 }
 
 impl<T: Billable> ManagesCustomer for T {
@@ -523,6 +648,63 @@ impl<T: Billable> ManagesCustomer for T {
             customer.tax_exempt,
             Some(CustomerTaxExempt::Reverse)
         ))
+    }
+
+    async fn discount(&self) -> Result<Option<Discount>> {
+        match discounts::primary_subscription(self).await? {
+            Some(subscription) => subscription.discount().await,
+            None => Ok(None),
+        }
+    }
+
+    async fn discounts(&self) -> Result<Vec<Discount>> {
+        let mut all = Vec::new();
+        for subscription in crate::ManagesSubscriptions::subscriptions(self).await? {
+            all.extend(subscription.discounts().await?);
+        }
+        Ok(all)
+    }
+
+    async fn apply_coupon(&self, coupon: &str) -> Result<()> {
+        discounts::apply(self, "coupon", coupon, Target::Primary).await
+    }
+
+    async fn apply_coupon_for(&self, coupon: &str, types: &[&str]) -> Result<()> {
+        discounts::apply(self, "coupon", coupon, Target::Types(types)).await
+    }
+
+    async fn apply_coupon_to_all_subscriptions(&self, coupon: &str) -> Result<()> {
+        discounts::apply(self, "coupon", coupon, Target::All).await
+    }
+
+    async fn apply_promotion_code(&self, promotion_code: &str) -> Result<()> {
+        discounts::apply(self, "promotion_code", promotion_code, Target::Primary).await
+    }
+
+    async fn apply_promotion_code_for(&self, promotion_code: &str, types: &[&str]) -> Result<()> {
+        discounts::apply(self, "promotion_code", promotion_code, Target::Types(types)).await
+    }
+
+    async fn apply_promotion_code_to_all_subscriptions(&self, promotion_code: &str) -> Result<()> {
+        discounts::apply(self, "promotion_code", promotion_code, Target::All).await
+    }
+
+    async fn find_promotion_code(
+        &self,
+        code: &str,
+        options: Options,
+    ) -> Result<Option<PromotionCode>> {
+        discounts::find_promotion_code(code, options).await
+    }
+
+    async fn find_active_promotion_code(
+        &self,
+        code: &str,
+        options: Options,
+    ) -> Result<Option<PromotionCode>> {
+        let mut options = options;
+        options.insert("active", true);
+        discounts::find_promotion_code(code, options).await
     }
 }
 

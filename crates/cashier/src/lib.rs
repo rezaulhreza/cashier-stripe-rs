@@ -144,6 +144,7 @@ compile_error!(
 mod billable;
 mod cashier;
 mod config;
+mod discount;
 mod error;
 mod events;
 pub mod money;
@@ -170,6 +171,7 @@ pub use cashier::{Cashier, RequestOptions};
 /// and attributes that the derive reads.
 pub use cashier_macros::Billable;
 pub use config::{CashierConfig, CashierConfigBuilder};
+pub use discount::{Coupon, Discount, PromotionCode};
 pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
 pub use events::CashierEvents;
 pub use options::Options;

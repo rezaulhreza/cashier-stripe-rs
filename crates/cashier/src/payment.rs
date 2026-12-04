@@ -42,7 +42,7 @@ impl Payment {
     /// Uses the formatter of [`Cashier::format_amount`].
     #[must_use]
     pub fn amount(&self) -> String {
-        money::display(self.raw_amount(), &self.intent.currency.to_string())
+        money::display(self.raw_amount(), Some(&self.intent.currency.to_string()))
     }
 
     /// The amount in the smallest unit of the currency, for example `1000`

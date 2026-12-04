@@ -2,6 +2,7 @@
 
 mod charges;
 mod customer;
+mod discounts;
 mod payment_methods;
 mod subscriptions;
 mod tax_ids;

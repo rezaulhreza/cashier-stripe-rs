@@ -134,6 +134,10 @@ pub enum Error {
         customer: String,
     },
 
+    /// A discount or promotion code has no coupon. The payload is its ID.
+    #[error("{0} has no coupon")]
+    NoCoupon(String),
+
     /// The store failed. The payload says why.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),

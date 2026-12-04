@@ -257,3 +257,87 @@ pub fn latest_payment_json(subscription: &str, payment_intent: &str) -> String {
     })
     .to_string()
 }
+
+/// A Stripe coupon that takes `percent_off` percent or `amount_off` off.
+pub fn coupon_value(
+    id: &str,
+    percent_off: Option<f64>,
+    amount_off: Option<i64>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "object": "coupon",
+        "id": id,
+        "name": null,
+        "amount_off": amount_off,
+        "currency": amount_off.map(|_| "usd"),
+        "percent_off": percent_off,
+        "created": 1_700_000_000,
+        "duration": "forever",
+        "livemode": false,
+        "times_redeemed": 0,
+        "valid": true,
+    })
+}
+
+/// A Stripe promotion code with the given code and coupon (an ID or an
+/// object).
+pub fn promotion_code_value(id: &str, code: &str, coupon: serde_json::Value) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "object": "promotion_code",
+        "id": id,
+        "active": true,
+        "code": code,
+        "created": 1_700_000_000,
+        "livemode": false,
+        "times_redeemed": 0,
+        "promotion": { "type": "coupon" },
+        "restrictions": { "first_time_transaction": false },
+    });
+    value["promotion"]["coupon"] = coupon;
+    value
+}
+
+/// A Stripe discount from `coupon` (an ID or an object) and, when it is set,
+/// `promotion_code` (an ID or an object).
+pub fn discount_value(
+    id: &str,
+    coupon: serde_json::Value,
+    promotion_code: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "object": "discount",
+        "id": id,
+        "start": 1_700_000_000,
+        "end": null,
+        "source": { "type": "coupon" },
+    });
+    value["source"]["coupon"] = coupon;
+    value["promotion_code"] = promotion_code.unwrap_or_default();
+    value
+}
+
+/// A stored subscription of billable 1 with one item of `price_1`.
+pub fn new_subscription(
+    type_: &str,
+    stripe_id: &str,
+    status: cashier::stripe_shared::SubscriptionStatus,
+) -> cashier::store::NewSubscription {
+    cashier::store::NewSubscription {
+        billable_id: BillableId::Int(1),
+        type_: type_.to_owned(),
+        stripe_id: stripe_id.to_owned(),
+        stripe_status: status,
+        stripe_price: Some("price_1".to_owned()),
+        quantity: Some(1),
+        trial_ends_at: None,
+        ends_at: None,
+        items: vec![cashier::store::NewSubscriptionItem {
+            stripe_id: format!("si_{stripe_id}"),
+            stripe_product: "prod_1".to_owned(),
+            stripe_price: "price_1".to_owned(),
+            meter_id: None,
+            quantity: Some(1),
+            meter_event_name: None,
+        }],
+    }
+}

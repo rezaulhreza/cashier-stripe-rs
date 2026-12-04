@@ -103,3 +103,7 @@ workspace = true
 [[test]]
 name = "charges"
 required-features = ["test-support"]
+
+[[test]]
+name = "discounts"
+required-features = ["test-support"]

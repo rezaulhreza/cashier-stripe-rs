@@ -124,15 +124,19 @@ pub fn format_amount(
     format!("{sign}{prefix}{whole}{separator}{digits}")
 }
 
-/// Formats `amount` in `currency` with the formatter of the current
+/// Formats `amount` with the formatter of the current
 /// [`Cashier`](crate::Cashier), or with [`format_amount`] and the `en` locale
-/// when there is none.
-pub(crate) fn display(amount: i64, currency: &str) -> String {
+/// when there is none. `None` means the currency from the configuration, or
+/// `usd` without a `Cashier`.
+pub(crate) fn display(amount: i64, currency: Option<&str>) -> String {
     match crate::Cashier::current() {
-        Ok(cashier) => {
-            cashier.format_amount(amount, Some(currency), None, &FormatOptions::default())
-        }
-        Err(_) => format_amount(amount, currency, "en", &FormatOptions::default()),
+        Ok(cashier) => cashier.format_amount(amount, currency, None, &FormatOptions::default()),
+        Err(_) => format_amount(
+            amount,
+            currency.unwrap_or("usd"),
+            "en",
+            &FormatOptions::default(),
+        ),
     }
 }
 
