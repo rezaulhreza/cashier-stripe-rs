@@ -93,6 +93,22 @@ impl CashierConfig {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
+    /// Turns the configuration back into a builder, to add what the
+    /// environment cannot hold, such as event listeners, webhook handlers or
+    /// an invoice renderer.
+    ///
+    /// ```
+    /// use cashier::CashierConfig;
+    ///
+    /// let config = CashierConfig::builder("sk_test_123").currency("eur").build();
+    /// let config = config.into_builder().currency_locale("de_DE").build();
+    /// assert_eq!(config.currency(), "eur");
+    /// assert_eq!(config.currency_locale(), "de_DE");
+    /// ```
+    pub fn into_builder(self) -> CashierConfigBuilder {
+        CashierConfigBuilder { config: self }
+    }
+
     /// Reads the configuration through a lookup function.
     ///
     /// The lookup maps a variable name to its value. The names are
