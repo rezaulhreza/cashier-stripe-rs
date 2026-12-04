@@ -11,9 +11,12 @@ use stripe_types::List;
 use super::Billable;
 use super::discounts::{self, Target};
 use super::tax_ids::tax_id_path;
+use crate::balance::CustomerBalanceTransaction;
 use crate::cashier::{Cashier, RequestOptions};
 use crate::discount::{Discount, PromotionCode};
 use crate::error::{Error, Result, is_not_found};
+use crate::invoice::Owner;
+use crate::money;
 use crate::options::Options;
 use crate::path;
 
@@ -472,6 +475,85 @@ pub trait ManagesCustomer: Billable {
         code: &str,
         options: Options,
     ) -> impl Future<Output = Result<Option<PromotionCode>>> + Send;
+
+    /// The balance of the Stripe customer, formatted in the currency of the
+    /// billable, for example `"-$5.00"` for a credit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`raw_balance`](ManagesCustomer::raw_balance).
+    fn balance(&self) -> impl Future<Output = Result<String>> + Send;
+
+    /// The balance of the Stripe customer in the smallest unit of the
+    /// currency. A credit is negative. Without a Stripe customer it is zero
+    /// and nothing is sent.
+    ///
+    /// Fetches the Stripe customer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the Stripe customer ID is
+    /// blank, `.` or `..`, and [`Error::Stripe`] when Stripe fails.
+    fn raw_balance(&self) -> impl Future<Output = Result<i64>> + Send;
+
+    /// The newest balance transactions of the Stripe customer.
+    ///
+    /// Sends `GET /customers/{id}/balance_transactions` with `limit` and
+    /// `options`. Without a Stripe customer the list is empty and nothing is
+    /// sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the Stripe customer ID is
+    /// blank, `.` or `..`, and [`Error::Stripe`] when Stripe fails.
+    fn balance_transactions(
+        &self,
+        limit: u64,
+        options: Options,
+    ) -> impl Future<Output = Result<Vec<CustomerBalanceTransaction>>> + Send;
+
+    /// Adds a credit of `amount` to the balance of the Stripe customer: a
+    /// transaction of minus `amount`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_balance`](ManagesCustomer::apply_balance).
+    fn credit_balance(
+        &self,
+        amount: i64,
+        description: Option<&str>,
+        options: Options,
+    ) -> impl Future<Output = Result<CustomerBalanceTransaction>> + Send;
+
+    /// Adds a debit of `amount` to the balance of the Stripe customer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`apply_balance`](ManagesCustomer::apply_balance).
+    fn debit_balance(
+        &self,
+        amount: i64,
+        description: Option<&str>,
+        options: Options,
+    ) -> impl Future<Output = Result<CustomerBalanceTransaction>> + Send;
+
+    /// Adds a transaction of `amount` to the balance of the Stripe customer.
+    /// A negative amount is a credit.
+    ///
+    /// Sends `POST /customers/{id}/balance_transactions` with `options` over
+    /// the amount, the currency of the billable and the description when it
+    /// is given.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCustomer`] when the billable has no usable
+    /// Stripe customer ID, and [`Error::Stripe`] when Stripe fails.
+    fn apply_balance(
+        &self,
+        amount: i64,
+        description: Option<&str>,
+        options: Options,
+    ) -> impl Future<Output = Result<CustomerBalanceTransaction>> + Send;
 }
 
 impl<T: Billable> ManagesCustomer for T {
@@ -705,6 +787,89 @@ impl<T: Billable> ManagesCustomer for T {
         let mut options = options;
         options.insert("active", true);
         discounts::find_promotion_code(code, options).await
+    }
+
+    async fn balance(&self) -> Result<String> {
+        let raw = self.raw_balance().await?;
+        Ok(money::display(raw, self.preferred_currency().as_deref()))
+    }
+
+    async fn raw_balance(&self) -> Result<i64> {
+        if !self.has_stripe_id() {
+            return Ok(0);
+        }
+        Ok(Box::pin(self.as_stripe_customer(&[]))
+            .await?
+            .balance
+            .unwrap_or(0))
+    }
+
+    async fn balance_transactions(
+        &self,
+        limit: u64,
+        options: Options,
+    ) -> Result<Vec<CustomerBalanceTransaction>> {
+        if !self.has_stripe_id() {
+            return Ok(Vec::new());
+        }
+        let owner = Owner::of(self)?;
+        let path = format!("{}/balance_transactions", customer_path(self)?);
+        let mut defaults = Options::new();
+        defaults.insert("limit", limit);
+        let list: List<stripe_shared::CustomerBalanceTransaction> = Box::pin(
+            Cashier::current()?.request(StripeMethod::Get, &path, &options.merged_over(defaults)),
+        )
+        .await?;
+        list.data
+            .into_iter()
+            .map(|transaction| {
+                CustomerBalanceTransaction::owned_by(owner.clone(), Box::new(transaction))
+            })
+            .collect()
+    }
+
+    async fn credit_balance(
+        &self,
+        amount: i64,
+        description: Option<&str>,
+        options: Options,
+    ) -> Result<CustomerBalanceTransaction> {
+        self.apply_balance(-amount, description, options).await
+    }
+
+    async fn debit_balance(
+        &self,
+        amount: i64,
+        description: Option<&str>,
+        options: Options,
+    ) -> Result<CustomerBalanceTransaction> {
+        self.apply_balance(amount, description, options).await
+    }
+
+    async fn apply_balance(
+        &self,
+        amount: i64,
+        description: Option<&str>,
+        options: Options,
+    ) -> Result<CustomerBalanceTransaction> {
+        let owner = Owner::of(self)?;
+        let cashier = Cashier::current()?;
+        let path = format!("{}/balance_transactions", customer_path(self)?);
+        let mut defaults = Options::new();
+        defaults.insert("amount", amount);
+        defaults.insert(
+            "currency",
+            self.preferred_currency()
+                .unwrap_or_else(|| cashier.config().currency().to_owned()),
+        );
+        if let Some(description) = description {
+            defaults.insert("description", description);
+        }
+        let transaction: Box<stripe_shared::CustomerBalanceTransaction> = Box::new(
+            Box::pin(cashier.request(StripeMethod::Post, &path, &options.merged_over(defaults)))
+                .await?,
+        );
+        CustomerBalanceTransaction::owned_by(owner, transaction)
     }
 }
 

@@ -136,11 +136,16 @@
 //! When both features are on, the client uses `native-tls`. With neither,
 //! the crate does not compile.
 
+// The Stripe types nest deeply; rustdoc needs more than the default limit to
+// check their auto traits. The Stripe SDK crates set the same limit.
+#![recursion_limit = "256"]
+
 #[cfg(not(any(feature = "native-tls", feature = "rustls")))]
 compile_error!(
     "cashier-stripe-rs needs a TLS backend: enable the `native-tls` feature (the default) or the `rustls` feature"
 );
 
+mod balance;
 mod billable;
 mod cashier;
 mod config;
@@ -161,6 +166,7 @@ pub mod testing;
 mod time;
 pub mod webhook;
 
+pub use balance::CustomerBalanceTransaction;
 pub use billable::{
     Address, Billable, ManagesCustomer, ManagesInvoices, ManagesPaymentMethods,
     ManagesSubscriptions, PerformsCharges,
