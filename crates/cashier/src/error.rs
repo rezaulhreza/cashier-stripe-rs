@@ -147,6 +147,11 @@ pub enum Error {
     #[error("{0} has no coupon")]
     NoCoupon(String),
 
+    /// A price has no billing meter, so usage cannot be reported or read
+    /// for it. The payload is the price ID.
+    #[error("price {0} has no billing meter")]
+    NotMetered(String),
+
     /// The store failed. The payload says why.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),

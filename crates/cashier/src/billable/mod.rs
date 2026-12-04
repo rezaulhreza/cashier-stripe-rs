@@ -7,6 +7,7 @@ mod invoices;
 mod payment_methods;
 mod subscriptions;
 mod tax_ids;
+pub(crate) mod usage;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -19,6 +20,7 @@ pub use invoices::ManagesInvoices;
 pub use payment_methods::ManagesPaymentMethods;
 pub(crate) use payment_methods::sync_default_payment_method;
 pub use subscriptions::ManagesSubscriptions;
+pub use usage::ManagesUsageBilling;
 
 use crate::store::BillableId;
 

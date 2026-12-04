@@ -9,6 +9,7 @@ mod item;
 mod operations;
 pub(crate) mod remote;
 mod trials;
+mod usage;
 
 use chrono::{DateTime, Utc};
 use stripe_client_core::StripeMethod;

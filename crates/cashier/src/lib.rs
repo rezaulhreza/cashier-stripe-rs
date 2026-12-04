@@ -169,7 +169,7 @@ pub mod webhook;
 pub use balance::CustomerBalanceTransaction;
 pub use billable::{
     Address, Billable, ManagesCustomer, ManagesInvoices, ManagesPaymentMethods,
-    ManagesSubscriptions, PerformsCharges,
+    ManagesSubscriptions, ManagesUsageBilling, PerformsCharges,
 };
 pub use cashier::{Cashier, RequestOptions};
 /// Derives [`Billable`](trait@Billable) from the field names of a struct.
