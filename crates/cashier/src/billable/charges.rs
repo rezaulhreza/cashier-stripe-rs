@@ -82,6 +82,10 @@ pub trait PerformsCharges: Billable {
     /// runs [`create_payment`](PerformsCharges::create_payment). The payment
     /// is not confirmed.
     ///
+    /// A Stripe account that manages its payment methods in the Dashboard
+    /// rejects `payment_method_types` with an `invalid_request_error`. Use
+    /// [`pay`](PerformsCharges::pay) for such an account.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`create_payment`](PerformsCharges::create_payment).
