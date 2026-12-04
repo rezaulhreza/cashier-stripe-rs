@@ -27,6 +27,8 @@ Early release. It covers:
   cancellation and resumption, stored in your database
 - Stripe webhooks that keep the database in step with Stripe, with hooks
   for your own emails and handlers
+- a payment confirmation page for 3D Secure and failed payments
+- a command that creates the Stripe webhook endpoint
 - payment methods, setup intents and the default payment method
 - single charges, refunds and Stripe Checkout
 - invoices with their lines, payments, discounts and taxes
@@ -314,6 +316,17 @@ invoice.payment_action_required
 invoice.payment_succeeded
 ```
 
+To create the endpoint with these events, run the command from the `cli`
+feature. It prints the signing secret:
+
+```text
+cargo install cashier-stripe-rs --features cli
+STRIPE_SECRET=sk_test_... cashier-stripe-webhook --url https://example.com/stripe/webhook
+```
+
+`--events`, `--api-version` and `--disabled` change the defaults.
+`cashier::webhook::create_endpoint` does the same from code.
+
 The route needs the body exactly as Stripe sent it, so read it as bytes,
 not as parsed JSON.
 
@@ -418,6 +431,42 @@ sends the event again later. An unknown event type gets 200.
 
 In tests, sign a body with `cashier::testing::sign_webhook` (feature
 `test-support`) and send it to your route.
+
+## Payment confirmation page
+
+Some payments need the customer: the bank asks for 3D Secure, or the card
+fails and another one is needed. Calls that charge return
+`Error::IncompletePayment` with the payment. Send the customer to a page
+that shows the payment and confirms it with Stripe.js.
+
+`cashier::payment_page::show` builds that page. Serve it on a GET route,
+pass the payment intent ID, the request host and the raw query string, and
+send the customer to `/stripe/payment/{id}?redirect=/billing`. The
+`redirect` value is where the "Go back" link leads; a value that points to
+another host is refused with 403. The page needs the publishable key
+(`STRIPE_KEY` or `CashierConfigBuilder::key`).
+
+```rust
+use axum::{extract::{Path, RawQuery}, http::{HeaderMap, StatusCode, header}, response::IntoResponse};
+use cashier::payment_page::{self, PaymentPageRequest};
+
+async fn stripe_payment(
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let host = headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let request = PaymentPageRequest::new(host).query(query.as_deref().unwrap_or_default());
+    let response = payment_page::show(&id, &request).await;
+    let status = StatusCode::from_u16(response.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, [(header::CONTENT_TYPE, response.content_type())], response.body().to_owned())
+}
+
+let app = Router::new().route("/stripe/payment/{id}", get(stripe_payment));
+```
+
+To use your own template, load the data with `PaymentPage::load` and render
+it yourself.
 
 ## Database
 

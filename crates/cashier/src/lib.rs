@@ -118,7 +118,14 @@
 //! [`CashierConfigBuilder::webhook_secret`], updates the store and returns
 //! the status to send. [`CashierEvents`] receives hooks for the events, and
 //! [`CashierConfigBuilder::webhook_handler`] adds handlers for other event
-//! types.
+//! types. [`webhook::create_endpoint`] creates the Stripe webhook endpoint,
+//! and the `cashier-stripe-webhook` command of the `cli` feature wraps it.
+//!
+//! # Payment confirmation page
+//!
+//! [`payment_page::show`] serves a page where the customer finishes a
+//! payment that needs 3D Secure or another payment method. Send the customer
+//! there with the ID of the [`Payment`] from [`Error::IncompletePayment`].
 //!
 //! # TLS
 //!

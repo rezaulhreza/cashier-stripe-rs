@@ -2,7 +2,7 @@
 //!
 //! Some payments need the customer to finish them: a bank asks for
 //! 3D Secure, or a card fails and the customer must enter another one.
-//! [`Error::IncompletePayment`](crate::Error::IncompletePayment) carries such
+//! [`Error::IncompletePayment`] carries such
 //! a payment. Send the customer to a route of your application that serves
 //! [`show`] for the payment intent ID, for example
 //! `/stripe/payment/{id}?redirect=/billing`. The page shows the state of the
