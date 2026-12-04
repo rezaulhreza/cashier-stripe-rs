@@ -128,6 +128,38 @@ async fn customer_can_pay_and_the_payment_is_found() {
 
 #[tokio::test]
 #[ignore = "needs STRIPE_SECRET (Stripe test mode)"]
+async fn payment_is_limited_to_the_listed_types() {
+    let live = Live::start().await;
+    let mut account = Account::new(1);
+
+    Cashier::scope(live.cashier.clone(), async {
+        account.create_as_stripe_customer(Options::new()).await.unwrap();
+        live.delete_customer_of(&account);
+
+        let mut payment = account
+            .pay_with(
+                1000,
+                &["card"],
+                opts!({ "automatic_payment_methods": { "enabled": true }, "payment_method_types": ["card"] }),
+            )
+            .await
+            .unwrap();
+
+        assert!(payment.requires_payment_method());
+        assert_eq!(payment.as_stripe_payment_intent().payment_method_types, ["card"]);
+        payment
+            .confirm(opts!({ "payment_method": "pm_card_visa" }))
+            .await
+            .unwrap();
+        assert!(payment.is_succeeded());
+    })
+    .await;
+
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "needs STRIPE_SECRET (Stripe test mode)"]
 async fn manual_payment_is_captured_later() {
     let live = Live::start().await;
     let account = Account::new(1);

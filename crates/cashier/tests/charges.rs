@@ -216,6 +216,36 @@ async fn pay_turns_on_automatic_payment_methods() {
 
     let payment = Cashier::scope(
         fake_cashier(&server.base_url(), store()),
+        User::with_stripe_id("cus_123").pay(
+            1000,
+            opts!({ "payment_method_types": ["card"], "allowed_payment_method_types": ["card"] }),
+        ),
+    )
+    .await
+    .unwrap();
+
+    create.assert();
+    assert!(payment.requires_payment_method());
+}
+
+#[tokio::test]
+async fn pay_sends_exactly_the_payment_fields() {
+    let server = MockServer::start_async().await;
+    let create = server.mock(|when, then| {
+        when.method(POST).path("/v1/payment_intents").body(
+            "amount=1000&automatic_payment_methods[enabled]=true&currency=usd&customer=cus_123",
+        );
+        then.status(200).body(intent_json(
+            "pi_1",
+            "requires_payment_method",
+            1000,
+            "usd",
+            Some("cus_123"),
+        ));
+    });
+
+    let payment = Cashier::scope(
+        fake_cashier(&server.base_url(), store()),
         User::with_stripe_id("cus_123").pay(1000, opts!({ "payment_method_types": ["card"] })),
     )
     .await
@@ -231,9 +261,10 @@ async fn pay_with_sends_the_payment_method_types() {
     let create = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/payment_intents")
-            .form_urlencoded_tuple("payment_method_types[0]", "card")
-            .form_urlencoded_tuple("payment_method_types[1]", "sepa_debit")
-            .body_excludes("automatic_payment_methods");
+            .form_urlencoded_tuple("allowed_payment_method_types[0]", "card")
+            .form_urlencoded_tuple("allowed_payment_method_types[1]", "sepa_debit")
+            .body_excludes("automatic_payment_methods")
+            .body_excludes("&payment_method_types");
         then.status(200).body(intent_json(
             "pi_1",
             "requires_payment_method",
@@ -248,8 +279,34 @@ async fn pay_with_sends_the_payment_method_types() {
         User::ada().pay_with(
             1000,
             &["card", "sepa_debit"],
-            opts!({ "automatic_payment_methods": { "enabled": true } }),
+            opts!({ "automatic_payment_methods": { "enabled": true }, "payment_method_types": ["card"] }),
         ),
+    )
+    .await
+    .unwrap();
+
+    create.assert();
+}
+
+#[tokio::test]
+async fn pay_with_sends_exactly_the_payment_fields() {
+    let server = MockServer::start_async().await;
+    let create = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/payment_intents")
+            .body("allowed_payment_method_types[0]=card&amount=1000&currency=usd");
+        then.status(200).body(intent_json(
+            "pi_1",
+            "requires_payment_method",
+            1000,
+            "usd",
+            None,
+        ));
+    });
+
+    Cashier::scope(
+        fake_cashier(&server.base_url(), store()),
+        User::ada().pay_with(1000, &["card"], Options::new()),
     )
     .await
     .unwrap();

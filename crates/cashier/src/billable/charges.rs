@@ -65,8 +65,9 @@ pub trait PerformsCharges: Billable {
     /// Creates a payment intent that the customer completes with a payment
     /// method type that Stripe offers from the dashboard settings.
     ///
-    /// Sends `automatic_payment_methods[enabled]=true` and no
-    /// `payment_method_types`, then runs
+    /// Sends `automatic_payment_methods[enabled]=true`, and no
+    /// `payment_method_types` or `allowed_payment_method_types` from
+    /// `options`, then runs
     /// [`create_payment`](PerformsCharges::create_payment). The payment is not
     /// confirmed: send its client secret to the front end.
     ///
@@ -78,13 +79,13 @@ pub trait PerformsCharges: Billable {
     /// Creates a payment intent that the customer completes with one of
     /// `payment_methods`, for example `["card", "sepa_debit"]`.
     ///
-    /// Sends `payment_method_types` and no `automatic_payment_methods`, then
-    /// runs [`create_payment`](PerformsCharges::create_payment). The payment
-    /// is not confirmed.
-    ///
-    /// A Stripe account that manages its payment methods in the Dashboard
-    /// rejects `payment_method_types` with an `invalid_request_error`. Use
-    /// [`pay`](PerformsCharges::pay) for such an account.
+    /// Sends the list as `allowed_payment_method_types`, and no
+    /// `automatic_payment_methods` or `payment_method_types` from `options`:
+    /// the current Stripe API refuses `payment_method_types`, and refuses
+    /// either key together with the list. Then runs
+    /// [`create_payment`](PerformsCharges::create_payment). Stripe leaves out
+    /// the types that do not suit the currency, amount or customer. The
+    /// payment is not confirmed.
     ///
     /// # Errors
     ///
@@ -199,6 +200,7 @@ impl<T: Billable> PerformsCharges for T {
             serde_json::json!({ "enabled": true }),
         );
         options.remove("payment_method_types");
+        options.remove("allowed_payment_method_types");
         self.create_payment(amount, options).await
     }
 
@@ -209,8 +211,9 @@ impl<T: Billable> PerformsCharges for T {
         options: Options,
     ) -> Result<Payment> {
         let mut options = options;
-        options.insert("payment_method_types", payment_methods);
+        options.insert("allowed_payment_method_types", payment_methods);
         options.remove("automatic_payment_methods");
+        options.remove("payment_method_types");
         self.create_payment(amount, options).await
     }
 
