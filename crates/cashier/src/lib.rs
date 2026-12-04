@@ -193,7 +193,10 @@ pub use config::{CashierConfig, CashierConfigBuilder};
 pub use discount::{Coupon, Discount, PromotionCode};
 pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureReason};
 pub use events::CashierEvents;
-pub use invoice::{Invoice, InvoiceLineItem, InvoicePayment, Tax};
+pub use invoice::{
+    Invoice, InvoiceData, InvoiceDocument, InvoiceDocumentAmount, InvoiceDocumentLine, InvoiceFile,
+    InvoiceLineItem, InvoicePayment, InvoiceRenderer, RenderError, Tax, TaxNote,
+};
 pub use options::Options;
 pub use payment::Payment;
 pub use payment_method::{DefaultPaymentMethod, PaymentMethod};

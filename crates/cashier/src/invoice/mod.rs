@@ -1,5 +1,6 @@
 //! Invoices, their lines, payments and taxes.
 
+mod document;
 mod line_item;
 mod payment;
 mod tax;
@@ -21,6 +22,10 @@ use stripe_shared::{
 };
 use stripe_types::{Expandable, List};
 
+pub use document::{
+    InvoiceData, InvoiceDocument, InvoiceDocumentAmount, InvoiceDocumentLine, InvoiceFile,
+    InvoiceRenderer, RenderError, TaxNote,
+};
 pub use line_item::InvoiceLineItem;
 pub use payment::InvoicePayment;
 pub use tax::Tax;

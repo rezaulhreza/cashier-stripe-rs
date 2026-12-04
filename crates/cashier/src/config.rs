@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::events::CashierEvents;
+use crate::invoice::InvoiceRenderer;
 use crate::webhook::{HandlerFuture, HandlerResult, WebhookHandler};
 
 type CurrencyFormatter = Arc<dyn Fn(i64, &str, &str) -> String + Send + Sync>;
@@ -50,6 +51,7 @@ pub struct CashierConfig {
     webhook_secret: Option<String>,
     webhook_tolerance: Duration,
     events: Option<Arc<dyn CashierEvents>>,
+    invoice_renderer: Option<Arc<dyn InvoiceRenderer>>,
     webhook_handlers: BTreeMap<String, WebhookHandler>,
 }
 
@@ -73,6 +75,7 @@ impl CashierConfig {
                 webhook_secret: None,
                 webhook_tolerance: DEFAULT_WEBHOOK_TOLERANCE,
                 events: None,
+                invoice_renderer: None,
                 webhook_handlers: BTreeMap::new(),
             },
         }
@@ -229,6 +232,13 @@ impl CashierConfig {
         self.events.as_deref()
     }
 
+    /// The renderer that [`Invoice::pdf`](crate::Invoice::pdf) uses, if one
+    /// is registered.
+    #[must_use]
+    pub fn invoice_renderer(&self) -> Option<&dyn InvoiceRenderer> {
+        self.invoice_renderer.as_deref()
+    }
+
     /// The handler that the application registered for an event type.
     pub(crate) fn webhook_handler(&self, event_type: &str) -> Option<&WebhookHandler> {
         self.webhook_handlers.get(event_type)
@@ -282,6 +292,10 @@ impl fmt::Debug for CashierConfig {
             )
             .field("webhook_tolerance", &self.webhook_tolerance)
             .field("events", &self.events.as_ref().map(|_| Elided))
+            .field(
+                "invoice_renderer",
+                &self.invoice_renderer.as_ref().map(|_| Elided),
+            )
             .field(
                 "webhook_handlers",
                 &self.webhook_handlers.keys().collect::<Vec<_>>(),
@@ -394,6 +408,16 @@ impl CashierConfigBuilder {
     /// Sets the listener for the events that Cashier fires.
     pub fn events(mut self, listener: impl CashierEvents) -> Self {
         self.config.events = Some(Arc::new(listener));
+        self
+    }
+
+    /// Registers the renderer that turns invoices into files for
+    /// [`Invoice::pdf`](crate::Invoice::pdf) and
+    /// [`Invoice::download`](crate::Invoice::download).
+    ///
+    /// The crate `cashier-stripe-rs-pdf` has one that writes PDF files.
+    pub fn invoice_renderer(mut self, renderer: impl InvoiceRenderer) -> Self {
+        self.config.invoice_renderer = Some(Arc::new(renderer));
         self
     }
 

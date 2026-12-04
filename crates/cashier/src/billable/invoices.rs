@@ -9,7 +9,7 @@ use super::charges::preferred_currency;
 use super::customer::customer_id;
 use crate::cashier::Cashier;
 use crate::error::{Error, Result};
-use crate::invoice::{self, Invoice, InvoicePayment, Owner};
+use crate::invoice::{self, Invoice, InvoiceData, InvoiceFile, InvoicePayment, Owner};
 use crate::options::Options;
 
 /// Creates, finds and lists the invoices of a billable.
@@ -182,6 +182,26 @@ pub trait ManagesInvoices: Billable {
     /// errors of [`find_invoice`](ManagesInvoices::find_invoice).
     fn find_invoice_or_fail(&self, id: &str) -> impl Future<Output = Result<Invoice>> + Send;
 
+    /// Fetches an invoice of the Stripe customer and renders it with the
+    /// registered invoice renderer.
+    ///
+    /// The file is named `{filename}.pdf`, or after the product and the
+    /// month of the invoice when `filename` is `None`, as
+    /// [`Invoice::download`] does. Send [`InvoiceFile::content_type`] and
+    /// [`InvoiceFile::content_disposition`] with the bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`find_invoice_or_fail`](ManagesInvoices::find_invoice_or_fail) and of
+    /// [`Invoice::pdf`].
+    fn download_invoice(
+        &self,
+        id: &str,
+        data: &InvoiceData,
+        filename: Option<&str>,
+    ) -> impl Future<Output = Result<InvoiceFile>> + Send;
+
     /// Lists the paid invoices of the Stripe customer.
     ///
     /// Sends `GET /invoices` with the customer, `limit=24` unless `options`
@@ -305,6 +325,19 @@ impl<T: Billable> ManagesInvoices for T {
             kind: "invoice",
             id: id.to_owned(),
         })
+    }
+
+    async fn download_invoice(
+        &self,
+        id: &str,
+        data: &InvoiceData,
+        filename: Option<&str>,
+    ) -> Result<InvoiceFile> {
+        let invoice = self.find_invoice_or_fail(id).await?;
+        match filename {
+            Some(filename) => Box::pin(invoice.download_as(filename, data)).await,
+            None => Box::pin(invoice.download(data)).await,
+        }
     }
 
     async fn invoices(&self, options: Options) -> Result<Vec<Invoice>> {

@@ -182,6 +182,10 @@ pub enum Error {
     #[error(transparent)]
     Redirect(#[from] crate::payment_page::RedirectError),
 
+    /// The invoice renderer failed. The source is the error it returned.
+    #[error("invoice renderer failed")]
+    InvoiceRender(#[source] crate::invoice::RenderError),
+
     /// A request option holds an idempotency key that Stripe would reject.
     /// The source says why: the key is empty or longer than 255 characters.
     #[error("invalid idempotency key")]
