@@ -273,7 +273,7 @@ async fn subscription_deleted(cashier: &Cashier, data: payload::Subscription) ->
 
 async fn customer_updated(cashier: &Cashier, data: payload::Customer) -> Result<()> {
     if let Some(billable) = billable(cashier, Some(&data.id)).await? {
-        sync_default_payment_method(cashier, &billable, &data.id).await?;
+        sync_default_payment_method(cashier, &billable.id, &data.id).await?;
     }
     Ok(())
 }
@@ -300,7 +300,7 @@ async fn customer_deleted(cashier: &Cashier, data: payload::Customer) -> Result<
 async fn payment_method_updated(cashier: &Cashier, data: payload::CustomerOwned) -> Result<()> {
     let customer = data.customer.as_deref();
     if let (Some(billable), Some(customer)) = (billable(cashier, customer).await?, customer) {
-        sync_default_payment_method(cashier, &billable, customer).await?;
+        sync_default_payment_method(cashier, &billable.id, customer).await?;
     }
     Ok(())
 }

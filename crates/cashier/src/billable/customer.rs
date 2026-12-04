@@ -9,9 +9,9 @@ use stripe_shared::{Customer, CustomerTaxExempt, DeletedTaxId, TaxId};
 use stripe_types::List;
 
 use super::Billable;
-use super::tax_ids::{is_not_found, tax_id_path};
+use super::tax_ids::tax_id_path;
 use crate::cashier::{Cashier, RequestOptions};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, is_not_found};
 use crate::options::Options;
 use crate::path;
 

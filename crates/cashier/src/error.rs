@@ -122,6 +122,18 @@ pub enum Error {
     #[error("subscription {0} cannot be resumed because it is not on its grace period")]
     NotOnGracePeriod(String),
 
+    /// A Stripe object belongs to another Stripe customer than the billable,
+    /// or to no Stripe customer. Nothing was changed.
+    #[error("{kind} {id} does not belong to Stripe customer {customer}")]
+    NotOwned {
+        /// What the object is, for example `"payment method"` or `"invoice"`.
+        kind: &'static str,
+        /// The ID of the Stripe object.
+        id: String,
+        /// The Stripe customer ID of the billable.
+        customer: String,
+    },
+
     /// The store failed. The payload says why.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),
@@ -203,6 +215,19 @@ impl fmt::Display for SubscriptionUpdateFailureReason {
             Self::CannotDeleteLastItem => f.write_str("its last price cannot be removed"),
         }
     }
+}
+
+/// Whether Stripe answered that the requested object does not exist.
+///
+/// Stripe also uses `invalid_request_error` for rate limits and for key and
+/// permission failures, so the type alone is not enough. Only status 404 with
+/// that type means the object is missing.
+pub(crate) fn is_not_found(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Stripe(stripe::StripeError::Stripe(api_errors, 404))
+            if api_errors.type_ == stripe_shared::ApiErrorsType::InvalidRequestError
+    )
 }
 
 /// A `Result` that uses [`Error`] as the default error type.

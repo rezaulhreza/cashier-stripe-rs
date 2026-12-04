@@ -1,8 +1,5 @@
 //! Helpers for the tax ID methods of [`ManagesCustomer`](super::ManagesCustomer).
 
-use stripe::StripeError;
-use stripe_shared::ApiErrorsType;
-
 use crate::error::{Error, Result};
 use crate::path;
 
@@ -16,19 +13,6 @@ pub(super) fn tax_id_path(customer_path: &str, id: &str) -> Result<String> {
         return Err(Error::InvalidTaxId(id.to_owned()));
     }
     Ok(format!("{customer_path}/tax_ids/{}", path::segment(id)))
-}
-
-/// Whether Stripe answered that the requested object does not exist.
-///
-/// Stripe also uses `invalid_request_error` for rate limits and for key and
-/// permission failures, so the type alone is not enough. Only status 404 with
-/// that type means the object is missing.
-pub(super) fn is_not_found(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Stripe(StripeError::Stripe(api_errors, 404))
-            if api_errors.type_ == ApiErrorsType::InvalidRequestError
-    )
 }
 
 #[cfg(test)]

@@ -150,6 +150,7 @@ pub mod money;
 mod options;
 mod path;
 mod payment;
+mod payment_method;
 pub mod prelude;
 pub mod store;
 mod subscription;
@@ -172,6 +173,7 @@ pub use error::{Error, IncompletePaymentKind, Result, SubscriptionUpdateFailureR
 pub use events::CashierEvents;
 pub use options::Options;
 pub use payment::Payment;
+pub use payment_method::{DefaultPaymentMethod, PaymentMethod};
 pub use subscription::{
     IntoPrices, PaymentBehaviour, ProrationBehaviour, Subscription, SubscriptionBuilder,
     SubscriptionItem,

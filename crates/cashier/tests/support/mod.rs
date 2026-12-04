@@ -205,6 +205,11 @@ pub fn subscription_json(id: &str, status: &str, items: &[StripeItem]) -> String
 /// A card payment method of the given brand and last four digits, attached
 /// to `customer` when it is set.
 pub fn card_json(id: &str, brand: &str, last4: &str, customer: Option<&str>) -> String {
+    card_value(id, brand, last4, customer).to_string()
+}
+
+/// [`card_json`] as a JSON value.
+pub fn card_value(id: &str, brand: &str, last4: &str, customer: Option<&str>) -> serde_json::Value {
     serde_json::json!({
         "object": "payment_method",
         "id": id,
@@ -221,7 +226,6 @@ pub fn card_json(id: &str, brand: &str, last4: &str, customer: Option<&str>) -> 
             "last4": last4,
         },
     })
-    .to_string()
 }
 
 /// A Stripe customer whose default payment method is `default`.
